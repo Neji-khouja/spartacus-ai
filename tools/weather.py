@@ -12,4 +12,5 @@ def get_weather(city: str = "Sousse") -> dict:
         "current": "temperature_2m,wind_speed_10m,weather_code",
         "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
         "timezone": "auto"}, timeout=10).json()
-    return {"city": p["name"], "current": w["current"], "today": {k: v[0] for k, v in w["daily"].items() if k != "time"}}
+    return {"city": p["name"], "current": w["current"], "today": {k: v[0] for k, v in w["daily"].items() if k != "time"},
+            "source": "Open-Meteo", "link": "https://open-meteo.com"}

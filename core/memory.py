@@ -1,6 +1,8 @@
 import sqlite3, time
+import sqlite3, time
+from pathlib import Path
 
-DB = "spartacus.db"
+DB = str(Path(__file__).resolve().parent.parent / "spartacus.db")
 
 def _conn():
     c = sqlite3.connect(DB)
