@@ -1,0 +1,4 @@
+# Gemini model used everywhere in the project.
+# gemini-3.1-flash-lite: 500 requests/day on the free tier.
+# gemini-3.8-flash is smarter but only allows 20 requests/day.
+model: gemini-3.1-flash-lite
