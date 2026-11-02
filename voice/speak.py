@@ -7,11 +7,11 @@ _pipeline = None
 def _get_pipeline():
     global _pipeline
     if _pipeline is None:
-        _pipeline = KPipeline(lang_code="a")   # 'a' = American English, 'b' = British, 'f' = French
+       _pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M")
     return _pipeline
-
 def clean(text: str) -> str:
-    return re.sub(r"[*_#`>]", "", text).strip()   # strip markdown, keep line breaks
+    text = re.sub(r"\((?:Sources?)[^)]*\)", "", text)
+    return re.sub(r"[*_#`>]", "", text).strip()
 
 def speak(text: str, voice: str = "af_heart"):
     for _, _, audio in _get_pipeline()(clean(text), voice=voice):
