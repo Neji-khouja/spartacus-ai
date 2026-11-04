@@ -1,24 +1,69 @@
+from collections import deque
+
 import numpy as np
 import sounddevice as sd
 import openwakeword
 from openwakeword.model import Model
 
+from voice import meter
+from voice.listen import speech_threshold
+
+THRESHOLDS = {"hey_spartacus": 0.5}
+VAD_THRESHOLD = 0.5      # Silero voice detector: wake scores only count while someone is talking
+TARGET_VOICE = 0.05      # level the auto gain boosts a quiet voice towards
+MAX_GAIN = 4.0           # more than this mostly amplifies the mic's own hiss
 _model = None
 
 def _get_model():
     global _model
     if _model is None:
         openwakeword.utils.download_models()      # first run only
-        _model = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+        _model = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx",
+                       vad_threshold=VAD_THRESHOLD)
     return _model
 
-def wait_for_wakeword(threshold: float = 0.5):
+# 0.5 missed a lot of real attempts at 0.44-0.50; random speech rarely scores above 0.3
+def wait_for_wakeword(threshold: float = 0.4, show_scores: bool = True) -> tuple[float, float]:
+    """Block until the wake word is heard, showing a live mic meter meanwhile.
+    The mic is boosted automatically (up to MAX_GAIN) when recent speech has been quiet, and the
+    voice detector stops noise like a fan or music from triggering it.
+    show_scores prints the best score of each near-miss, to help tune threshold.
+    Returns (noise, voice): the room's background level and how loud you said the wake word, in
+    record()'s units, so speech_threshold(noise, voice) can sit between them."""
     model = _get_model()
+    peak = 0.0                          # best score of the current near-miss
+    levels = deque(maxlen=50)           # last ~4s of mic levels (80ms blocks), for the noise floor
+    loud = deque(maxlen=125)            # levels of the last ~10s of blocks that stood out from the noise
+    gain = 1.0
     with sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280) as stream:
         while True:
             data, _ = stream.read(1280)
+            level = float(np.abs(data).mean()) / 32768   # 0..1, like record()'s float32 audio
+            levels.append(level)
+            # the quietest tenth of recent blocks is background noise, not someone talking
+            noise = float(np.percentile(levels, 10))
+            if level > max(3 * noise, 0.003):
+                loud.append(level)
+                if len(loud) >= 10:
+                    gain = float(np.clip(TARGET_VOICE / np.median(loud), 1.0, MAX_GAIN))
+            if gain != 1.0:
+                data = np.clip(data.astype(np.int32) * gain, -32768, 32767).astype(np.int16)
             scores = model.predict(data.flatten())
-            if max(scores.values()) > threshold:
+            score = max(scores.values())
+            meter.show(level, speech_threshold(noise), "mic",
+                       f"  wake {score:.2f}/{threshold}  boost x{gain:.1f}")
+            if score > threshold:
+                if show_scores:
+                    meter.log(f"[wake] {score:.2f} (mic boost x{gain:.1f})")
+                meter.done()
                 if hasattr(model, "reset"):
                     model.reset()
-                return
+                # the wake word is the last ~1s: its loud blocks tell us how loud your voice is
+                voice = float(np.percentile(list(levels)[-12:], 75))
+                return noise, voice
+            if score > 0.1:
+                peak = max(peak, score)
+            elif peak:
+                if show_scores:
+                    meter.log(f"[wake] heard something, best score {peak:.2f} (needs {threshold})")
+                peak = 0.0
