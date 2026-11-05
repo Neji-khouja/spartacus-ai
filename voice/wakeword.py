@@ -1,3 +1,4 @@
+import os
 from collections import deque
 
 import numpy as np
@@ -8,7 +9,12 @@ from openwakeword.model import Model
 from voice import meter
 from voice.listen import speech_threshold
 
-THRESHOLDS = {"hey_spartacus": 0.5}
+from core.config import CONFIG, ROOT
+
+# a built-in openwakeword name like "hey_jarvis", or a path (relative to the project) to a trained .onnx
+WAKE_MODEL = CONFIG.get("wake_model", "hey_jarvis")
+WAKE_PHRASE = CONFIG.get("wake_phrase", "hey jarvis")
+WAKE_THRESHOLD = CONFIG.get("wake_threshold", 0.5)
 VAD_THRESHOLD = 0.5      # Silero voice detector: wake scores only count while someone is talking
 TARGET_VOICE = 0.05      # level the auto gain boosts a quiet voice towards
 MAX_GAIN = 4.0           # more than this mostly amplifies the mic's own hiss
@@ -17,13 +23,13 @@ _model = None
 def _get_model():
     global _model
     if _model is None:
-        openwakeword.utils.download_models()      # first run only
-        _model = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx",
-                       vad_threshold=VAD_THRESHOLD)
+        openwakeword.utils.download_models()      # first run only: the shared feature models
+        path = os.path.join(ROOT, WAKE_MODEL)
+        _model = Model(wakeword_models=[path if os.path.exists(path) else WAKE_MODEL],
+                       inference_framework="onnx", vad_threshold=VAD_THRESHOLD)
     return _model
 
-# 0.5 missed a lot of real attempts at 0.44-0.50; random speech rarely scores above 0.3
-def wait_for_wakeword(threshold: float = 0.4, show_scores: bool = True) -> tuple[float, float]:
+def wait_for_wakeword(threshold: float = WAKE_THRESHOLD, show_scores: bool = True) -> tuple[float, float]:
     """Block until the wake word is heard, showing a live mic meter meanwhile.
     The mic is boosted automatically (up to MAX_GAIN) when recent speech has been quiet, and the
     voice detector stops noise like a fan or music from triggering it.

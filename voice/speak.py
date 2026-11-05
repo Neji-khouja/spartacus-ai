@@ -15,7 +15,7 @@ def _get_pipeline():
        _pipeline = KPipeline(lang_code="a", repo_id="hexgrad/Kokoro-82M")
     return _pipeline
 def clean(text: str) -> str:
-    text = re.sub(r"\((?:Sources?)[^)]*\)", "", text)
+    text = re.sub(r"\((?:Sources?)[^)]*\)", "", text, flags=re.I)
     return re.sub(r"[*_#`>]", "", text).strip()
 
 def _synthesize(text: str, voice: str):

@@ -15,7 +15,7 @@ from google import genai
 from google.genai import errors, types
 from groq import Groq, RateLimitError
 
-from core.config import MODEL, FALLBACK_MODEL
+from core.config import CONFIG, MODEL, FALLBACK_MODEL
 from tools.news import get_news
 from tools.weather import get_weather
 from tools.stocks import get_stock_quote
@@ -29,7 +29,9 @@ logging.getLogger("google_genai.types").setLevel(logging.ERROR)
 load_dotenv()
 
 SYSTEM_TEMPLATE = (
-    "You are Spartacus, a concise personal assistant. Today's date is {date}. "
+    "You are Spartacus, a concise personal assistant to {name}. Today's date is {date}. "
+    "{name} lives in {city}: use it when no place is given, or when a place name sounds like it "
+    "(speech recognition can turn 'Sousse' into 'suits' or 'Suisse'). "
     "For the user's briefing, or questions about today's or yesterday's news, call get_briefing "
     "first (it's instant); use get_news only if the briefing doesn't cover it. For weather or a "
     "stock price, call get_weather or get_stock_quote directly, not get_briefing. "
@@ -272,7 +274,8 @@ class Chat:
 
 def make_chat(voice: bool = False, briefing_tool: bool = True) -> Chat:
     """briefing_tool=False is for the chat that writes the briefing, so it can't call itself."""
-    system = SYSTEM_TEMPLATE.format(date=date.today().isoformat())
+    system = SYSTEM_TEMPLATE.format(date=date.today().isoformat(), name=CONFIG.get("name", "the user"),
+                                    city=CONFIG.get("city", "their city"))
     if voice:
         system += VOICE_RULES
     tools = TOOLS if briefing_tool else [t for t in TOOLS if t.__name__ != "get_briefing"]

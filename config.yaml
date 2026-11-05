@@ -4,6 +4,12 @@
 model: gemini-3.1-flash-lite
 # Used automatically when Gemini is overloaded (503/504) or out of quota (429). Runs on Groq.
 fallback_model: openai/gpt-oss-120b
+# Wake word: a built-in openwakeword name (hey_jarvis) or a path to your own .onnx model.
+wake_model: models/hey_spartacus.onnx
+wake_phrase: hey spartacus
+wake_threshold: 0.5
+
+name: Neji          # what Spartacus calls you
 city: Sousse
 topics: [politics, tech, business]
 watchlist: [NVDA, AAPL, MSFT]

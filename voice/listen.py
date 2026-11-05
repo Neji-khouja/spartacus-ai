@@ -49,7 +49,7 @@ def speech_threshold(noise: float, voice: float | None = None) -> float:
     """Level that separates your speech from the room's background noise.
     Given your voice level (measured on the wake word) it's halfway between the two on a log scale,
     so it follows a noisy room as well as a quiet or distant voice. Without it: 3x the noise."""
-    if voice and voice > 2 * noise:
+    if voice and voice > noise:
         return max(MIN_THRESHOLD, min((noise * voice) ** 0.5, 0.6 * voice))
     return min(0.03, max(MIN_THRESHOLD, 3 * noise))
 
@@ -63,22 +63,29 @@ def _get_vad():
         _vad = VAD()
     return _vad
 
-def record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, show_level=True):
+def record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, start_timeout=None,
+           show_level=True):
     """Record from the mic: wait for speech, stop after a pause or when Enter is pressed.
     A block counts as speech only if it's louder than threshold AND the voice detector says it's a
     voice, so a fan, typing or a door can't start the recording or keep it from ending.
     threshold: pass speech_threshold(noise, voice). Recordings with under min_speech seconds of
-    speech count as nothing said. show_level draws a live mic meter. Returns audio or None."""
+    speech count as nothing said. start_timeout: give up if you haven't started talking within this
+    many seconds. show_level draws a live mic meter. Returns audio or None."""
     block = int(RATE * BLOCK_S)
     vad = _get_vad()
     vad.reset_states()
     _enter_pressed()                   # throw away key presses made before recording started
     preroll = deque(maxlen=3)          # keeps ~0.3s before speech starts
     frames, silent, started, run, spoken = [], 0.0, False, 0, 0.0
+    why = f"no speech in {max_seconds}s"
     with sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=block) as stream:
-        for _ in range(int(max_seconds / BLOCK_S)):
+        for i in range(int(max_seconds / BLOCK_S)):
             data, _ = stream.read(block)
             if _enter_pressed():
+                why = "Enter pressed before you spoke"
+                break
+            if not started and start_timeout and i * BLOCK_S >= start_timeout:
+                why = f"nobody spoke within {start_timeout}s"
                 break
             level = float(np.abs(data).mean())
             p = float(vad.predict(data[:, 0] * 32767, frame_size=400))   # VAD expects int16 scale
@@ -102,7 +109,10 @@ def record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, 
             else:
                 preroll.append(data)
     meter.done()
+    if frames and spoken < min_speech:
+        why = f"only {spoken:.1f}s of speech (a cough or a tap?)"
     if not frames or spoken < min_speech:
+        meter.log(f"  (nothing recorded: {why})")
         return None
     return np.concatenate(frames).flatten()
 
@@ -122,4 +132,17 @@ def transcribe(audio, language="en") -> str:
         prompt=VOCABULARY,
     )
     text = result if isinstance(result, str) else result.text
-    return _dedupe(text)        
+    return _drop_hallucinations(_dedupe(text))
+
+# Whisper makes these up from noise or silence: they're subtitle credits from its training data.
+# (Groq's no_speech_prob is always 0, so it can't be used to catch them.)
+HALLUCINATIONS = re.compile(r"sous-titr|radio-canada|amara\.org|thanks? (you )?for watching|subtitles? by|"
+                            r"please subscribe|like and subscribe|untertitel|transcribed by|"
+                            r"see you in the next video", re.I)
+
+def _drop_hallucinations(text: str) -> str:
+    kept = [s for s in re.split(r"(?<=[.?!])\s+", text.strip())
+            if re.search(r"\w", s) and not HALLUCINATIONS.search(s)]
+    if len(" ".join(kept)) < len(text.strip()):
+        print(f"  (ignored what Whisper made up from noise: {text.strip()!r})", flush=True)
+    return " ".join(kept)
