@@ -7,9 +7,27 @@ fallback_model: openai/gpt-oss-120b
 # Wake word: a built-in openwakeword name (hey_jarvis) or a path to your own .onnx model.
 wake_model: models/hey_spartacus.onnx
 wake_phrase: hey spartacus
-wake_threshold: 0.5
+apps:
+  spotify: "spotify:"
+  chrome: "chrome"
+  vscode: "C:\\Users\\deadx\\AppData\\Local\\Programs\\Microsoft VS Code\\Code.exe"
+sites:
+  #i want to try epi mcp
+  moodle: "https://your-epi-moodle-url"
+  linkedin: "https://www.linkedin.com"
 
-name: Neji          # what Spartacus calls you
+wake_threshold: 0.5
+search_model: gemini-3.1-flash-lite    # gemini-2.5-* is closed to new users (404)
+search_provider: gemini
+name: Neji          
 city: Sousse
-topics: [politics, tech, business]
+topics: [politics, tech, business,ai_research]
 watchlist: [NVDA, AAPL, MSFT]
+preferences:
+  mode: embeddings      
+  half_life_days: 30
+  explore_ratio: 0.2
+
+# folders find_file and draft_email may take attachments from (searched 4 levels deep)
+attach_dirs:
+  ["C:/Users/deadx/OneDrive/Documents", "C:/Users/deadx/OneDrive/Desktop", "C:/Users/deadx/Downloads"]

@@ -1,11 +1,14 @@
 import re
 import time
+import logging
 import queue
 import threading
 
 import numpy as np
 import sounddevice as sd
 from kokoro import KPipeline
+
+logging.getLogger("phonemizer").setLevel(logging.ERROR)
 
 _pipeline = None
 
@@ -16,6 +19,7 @@ def _get_pipeline():
     return _pipeline
 def clean(text: str) -> str:
     text = re.sub(r"\((?:Sources?)[^)]*\)", "", text, flags=re.I)
+    text = re.sub(r"\s*【[^】]*】", "", text)                 # gpt-oss citation marks: 【0†summary】
     return re.sub(r"[*_#`>]", "", text).strip()
 
 def _synthesize(text: str, voice: str):
@@ -52,9 +56,11 @@ class Speaker:
         for t in self._threads:
             t.start()
 
-    def say(self, text: str):
+    def say(self, text: str, filler: bool = False):
+        """filler=True for "let me look that up" lines: spoken, but first_audio_at stays the
+        time the actual answer started."""
         if clean(text):
-            self._texts.put(text)
+            self._texts.put((text, filler))
 
     def finish(self):
         self._texts.put(None)
@@ -65,10 +71,11 @@ class Speaker:
 
     def _synth_loop(self):
         try:
-            while (text := self._texts.get()) is not None:
+            while (item := self._texts.get()) is not None:
+                text, filler = item
                 audio = _synthesize(text, self.voice)
                 if audio is not None:
-                    self._audio.put((text, audio))
+                    self._audio.put((text, audio, filler))
         except Exception as e:
             self._error = e
         finally:
@@ -77,8 +84,9 @@ class Speaker:
     def _play_loop(self):
         try:
             while (item := self._audio.get()) is not None:
-                text, audio = item
-                self.first_audio_at = self.first_audio_at or time.time()
+                text, audio, filler = item
+                if not filler:
+                    self.first_audio_at = self.first_audio_at or time.time()
                 if self.on_start:
                     self.on_start(text)
                 sd.play(audio, 24000)

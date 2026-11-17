@@ -8,25 +8,46 @@ import functools
 import warnings
 from dataclasses import dataclass
 from datetime import date
-
+from tools.legal import ask_legal
 import httpx
 from dotenv import load_dotenv
-from google import genai
-from google.genai import errors, types
+from google.genai import errors
+from core.gemini_client import client, types
+
 from groq import Groq, RateLimitError
+from concurrent.futures import ThreadPoolExecutor
 
 from core.config import CONFIG, MODEL, FALLBACK_MODEL
 from tools.news import get_news
 from tools.weather import get_weather
 from tools.stocks import get_stock_quote
 from tools.search import web_search
-from tools.preferences import like_topic, dislike_topic, show_preferences
 from tools.briefing import get_briefing
+from tools.preferences import like_topic, dislike_topic, show_preferences, like_story, dislike_story
+from tools.notes import (add_note, read_notes, search_notes, update_note, delete_note,
+                         add_todo, list_todos, complete_todo, remove_todo)
+from tools.reminders import set_timer, set_reminder, list_reminders, update_reminder, cancel_reminder
+from tools.pc import open_app, open_site, search_browser, media, current_time, system_status
+from tools.gcal import get_agenda, next_event, find_events, create_event, update_event, delete_event
+from tools.gmail import unread_summary, search_mail
+from tools.mailout import (find_file, draft_email, update_draft, show_draft, delete_draft, send_draft,
+                           get_send_status)
+from core import tool_groups
+from core.tool_groups import enable_tools
+from tools.contacts import find_contact, list_contacts, add_contact, add_sender_to_contacts
+from core.google import connect_google
+import threading
+
+_status_lock = threading.Lock()
+_tool_status = threading.local()
+
 
 warnings.filterwarnings("ignore")
 # streamed chunks that are tool calls make the SDK log "non-text parts in the response": harmless
 logging.getLogger("google_genai.types").setLevel(logging.ERROR)
 load_dotenv()
+from core.embeddings import warm_up
+warm_up()
 
 SYSTEM_TEMPLATE = (
     "You are Spartacus, a concise personal assistant to {name}. Today's date is {date}. "
@@ -35,50 +56,118 @@ SYSTEM_TEMPLATE = (
     "For the user's briefing, or questions about today's or yesterday's news, call get_briefing "
     "first (it's instant); use get_news only if the briefing doesn't cover it. For weather or a "
     "stock price, call get_weather or get_stock_quote directly, not get_briefing. "
-    "For anything about recent or current events, sports results, prices, or facts that "
-    "may have changed, ALWAYS call web_search; never answer from memory. "
     "Use get_news, get_weather and get_stock_quote for those topics; for news about Tunisia, "
     "call get_news with topic 'tunisia'. "
-    "If web_search finds nothing, retry once with a broader query in French (lang='fr', e.g. "
+    "For any question about Tunisian law (codes, articles, rights, contracts, procedures), call "
+    "ask_legal, not web_search, and never answer legal questions from memory. Give the answer in "
+    "two or three spoken sentences, name the law and article it comes from, and say once that "
+    "this is general information, not legal advice. "
+    "For anything else about recent or current events, sports results, prices, opening hours, "
+    "people or facts that may have changed, ALWAYS call web_search; never answer from memory. "
+    "web_search searches the web and returns a short summary plus the sources it used. Base your "
+    "answer only on what it returns, and if the results are unclear or contradict each other, say "
+    "so instead of guessing. Use specific keywords with the year, e.g. '2026 Champions League "
+    "final'. If it finds nothing, retry once with a broader query in French (lang='fr', e.g. "
     "'actualités Tunisie') before saying nothing was found. Never call web_search more than "
-    "3 times for one question. web_search only covers Wikipedia: it has no restaurant or shop "
-    "listings, reviews, opening hours or prices, so for those say what you know in general and "
-    "suggest checking Google Maps. "
-    "When the user says they like or dislike a topic, call like_topic or dislike_topic. "
+    "3 times for one question. "
+    "When the user says they like or dislike a general topic, call like_topic or dislike_topic. "
+    "When they like or dislike a specific story you just told them about (for example 'I liked the "
+    "one about Nvidia' or 'less of that'), call like_story or dislike_story with a few words "
+    "describing that story. "
     "Keep answers short and cite only sources returned by a tool. If a tool fails or "
-    "returns nothing useful, say so instead of guessing."
+    "returns nothing useful, say so instead of guessing. "
+    "Use set_timer for durations (“in ten minutes”) and set_reminder for clock times or dates. Pass the user’s own wording as when. "
+    "Deleting or cancelling anything (todos, notes, reminders, events, drafts) and sending email need "
+    "the user's spoken yes: the tool returns a summary first; read it out word for word and wait. "
+    "To change the email being written, use update_draft, not a new draft_email. "
+    "Use open_app and open_site only for things the user asks to open. If a tool returns an available list, read the names out and ask which one. "
+    "For “what time is it” or “what’s today’s date”, use current_time rather than guessing."
 )
 
 VOICE_RULES = (" You are speaking aloud: answer in at most three short sentences of plain "
                "spoken language, with no markdown, no lists and no URLs. Offer to say more.")
 
 
+_status_handler = None
+
+def set_status_handler(fn):
+    """fn(kind, value) is told what's happening while an answer is being prepared, so the voice
+    agent can say it: ("tool", tool name) when a tool is called, ("wait", seconds) when every Groq
+    key is at its limit and we wait for one. None stops it."""
+    global _status_handler
+    _status_handler = fn
+
+def _status(kind, value=None):
+    """Send a status event to the active voice callback."""
+    if getattr(_tool_status, "suppressed", False) and kind == "tool":
+        return
+
+    if _status_handler:
+        try:
+            _status_handler(kind, value)
+        except Exception as exc:
+            print(f"[status error] {exc}", flush=True)
+
+def _run_tool(fn, raw_args):
+    """Validate arguments and execute one registered tool."""
+    if not isinstance(raw_args, dict):
+        raise ValueError("Tool arguments must be an object")
+
+    params = inspect.signature(fn).parameters
+    args = {}
+    for key, value in raw_args.items():
+        if key not in params:
+            continue                      # the model sometimes invents arguments: drop them
+        kind = params[key].annotation
+        try:
+            # models send numbers as text ("5") or floats (2.0): convert to what the tool declares
+            if kind is int and not isinstance(value, bool):
+                value = int(float(value))
+            elif kind is float and not isinstance(value, bool):
+                value = float(value)
+            elif kind is bool and isinstance(value, str):
+                value = value.strip().lower() in ("true", "yes", "1")
+            elif kind is str and value is not None and not isinstance(value, str):
+                value = str(value)
+        except (TypeError, ValueError):
+            what = "a number" if kind in (int, float) else "text" if kind is str else kind.__name__
+            raise ValueError(f"'{key}' must be {what}, not {value!r}") from None
+        args[key] = value
+
+    return fn(**args)
+   
+# gpt-oss marks citations like 【0†summary】 or 【1†L3-L5】: not for reading aloud
+CITATION = re.compile(r"\s*【[^】]*】")
+
 def show_tool(fn):
-    """Print a status line whenever the model calls a tool."""
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
-        shown = ", ".join([repr(a) for a in args] + [f"{k}={v!r}" for k, v in kwargs.items()])
-        print(f"  ... {fn.__name__}({shown})", flush=True)
+        print(
+            f"  ... {fn.__name__}({', '.join(f'{k}={v!r}' for k, v in kwargs.items())})",
+            flush=True,
+        )
+        _status("tool", fn.__name__)
         try:
             return fn(*args, **kwargs)
         except Exception as e:
-            print(f"  !!! {fn.__name__} failed: {e}", flush=True)
+            # one line, not a traceback: a dropped connection would otherwise fill the screen
+            print(f"  !!! {fn.__name__} failed: {type(e).__name__}: {str(e)[:150]}", flush=True)
             raise
     return wrapper
 
-TOOLS = [show_tool(t) for t in [get_news, get_weather, get_stock_quote, web_search,
-                                like_topic, dislike_topic, show_preferences, get_briefing]]
+TOOLS = [show_tool(t) for t in [get_news, get_weather, get_stock_quote, web_search, enable_tools,
+                                like_topic, dislike_topic, like_story, dislike_story,
+                                show_preferences, get_briefing, ask_legal,
+                                add_note, read_notes, search_notes, update_note, delete_note,
+                                add_todo, list_todos, complete_todo, remove_todo,
+                                set_timer, set_reminder, list_reminders, update_reminder, cancel_reminder,
+                                open_app, open_site, search_browser, media, current_time, system_status,
+                                get_agenda, next_event, find_events, create_event, update_event, delete_event,
+                                unread_summary, search_mail,
+                                find_file, draft_email, update_draft, show_draft, delete_draft, send_draft,
+                                get_send_status,
+                                find_contact, list_contacts, add_contact, add_sender_to_contacts, connect_google]]
 
-# Module-level so it stays alive: a Client closes its HTTP connection when it's garbage
-# collected, and a chat doesn't hold a reference to the Client that created it.
-client = genai.Client(
-    api_key=os.environ["GEMINI_API_KEY"],
-    # one attempt and a short timeout: if Gemini is struggling we switch to the fallback
-    # instead of making the user wait through retries
-    http_options=types.HttpOptions(timeout=20_000, retry_options=types.HttpRetryOptions(attempts=1)),
-)
-# GROQ_API_KEY, then backups GROQ_API_KEY_2, _3, ... (only useful if they're from different Groq
-# accounts: limits are per account, not per key). No automatic retries: on a limit we switch keys.
 GROQ_KEY_NAMES = [n for n in ["GROQ_API_KEY"] + [f"GROQ_API_KEY_{i}" for i in range(2, 10)]
                   if os.environ.get(n)]
 groq_clients = [Groq(api_key=os.environ[n], max_retries=0) for n in GROQ_KEY_NAMES]
@@ -112,6 +201,7 @@ def _groq_create(**kwargs):
         if round_ == 0 and waits[_groq_key] <= MAX_GROQ_WAIT:
             print(f"  [wait] every Groq key is at a limit, {GROQ_KEY_NAMES[_groq_key]} "
                   f"frees up in {waits[_groq_key]:.0f}s", flush=True)
+            _status("wait", waits[_groq_key])
             time.sleep(waits[_groq_key])
             continue
         raise last_error              # every key is out for longer than it's worth waiting
@@ -150,25 +240,271 @@ class Reply:
 
 class Chat:
     """A conversation that uses Gemini, and switches to the Groq fallback when Gemini is unavailable."""
-
+    PARALLEL_SAFE_TOOLS = {
+        "get_weather",
+        "get_stock_quote",
+        "web_search",
+        "read_notes",
+        "list_todos",
+        "list_reminders",
+        "search_browser",
+        "current_time",
+        "system_status",
+        "get_agenda",
+        "next_event",
+        "unread_summary",
+        "search_mail",
+        "find_file",
+        "find_contact",
+        "list_contacts",
+    }
     def __init__(self, system: str, tools: list):
         self.system = system
         self.tools = tools
         self.tools_by_name = {t.__name__: t for t in tools}
-        self.groq_tools = [_groq_tool(t) for t in tools]
+        self.groq_by_name = {t.__name__: _groq_tool(t) for t in tools}
+        self.recent_groups = []       # tool groups used in the last two turns (follow-ups like "yes")
+        self.groups = set()           # tool groups for the request in progress
+        self.turn_groups = set()      # the part of it this request asked for or used
         self.history = []             # (user, reply) text pairs, shared by both models
         self.on_fallback = False
         self.retry_gemini_at = 0.0
         self.last_model = MODEL
         self.gemini = self._new_gemini_chat()
 
+    # ---- which tools a request carries (see core/tool_groups.py)
+    def _start_request(self, text: str):
+        tool_groups.start_request()
+        self.turn_groups = tool_groups.groups_for(text)      # what this request itself points to
+        self.groups = self.turn_groups.union(*self.recent_groups)
+
+    def _tool_names(self) -> list:
+        groups = self.groups | tool_groups.requested()
+        names = [n for n in tool_groups.tool_names(groups) if n in self.tools_by_name]
+        # a tool missing from every group is always sent, so a new tool is never silently hidden
+        return names + [n for n in self.tools_by_name if n not in names and not tool_groups.grouped(n)]
+
+    def _note_used(self, names):
+        """Groups whose tools were called stay available for the next two turns."""
+        for g, (_, members) in tool_groups.GROUPS.items():
+            if any(n in members for n in names):
+                self.groups.add(g)
+                self.turn_groups.add(g)
+
+    def _end_request(self):
+        # only what this turn asked for or used carries over, so groups drop off after two turns
+        self.recent_groups = (self.recent_groups + [self.turn_groups | tool_groups.requested()])[-2:]
+
+    def _gemini_config(self, tools: bool = True):
+        return types.GenerateContentConfig(
+            system_instruction=self.system,
+            tools=[self.tools_by_name[n] for n in self._tool_names()] if tools else [],
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        )
+
+    def _execute_tool_call(self, name, raw_args):
+        """Execute one tool and return a provider-neutral result."""
+        fn = self.tools_by_name.get(name)
+
+        if fn is None:
+            return {
+                "name": name,
+                "response": {"error": f"Unknown tool: {name}"},
+            }
+
+        try:
+            result = _run_tool(fn, raw_args or {})
+            return {
+                "name": name,
+                "response": {"result": result},
+            }
+        except Exception as exc:                     # already printed by show_tool
+            return {
+                "name": name,
+                "response": {"error": str(exc)},
+            }
+
+
+    def _execute_tool_batch(self, calls):
+        """
+        Execute independent read-only tools concurrently.
+        Execute all other tools sequentially.
+
+        `calls` is a list of (tool_name, arguments) tuples.
+        Results are returned in the same order as the original calls.
+        """
+        if not calls:
+            return []
+        self._note_used([name for name, _ in calls])
+
+        results = [None] * len(calls)
+
+        safe_indices = [
+            i for i, (name, _) in enumerate(calls)
+            if name in self.PARALLEL_SAFE_TOOLS
+        ]
+        sequential_indices = [
+            i for i, (name, _) in enumerate(calls)
+            if name not in self.PARALLEL_SAFE_TOOLS
+        ]
+
+        # One voice announcement for the whole concurrent batch.
+        # Only announce a tool if it has a configured filler.
+        if safe_indices:
+            filler_tool = next(
+                (
+                    calls[i][0]
+                    for i in safe_indices
+                    if calls[i][0] in {
+                        "web_search",
+                        "get_news",
+                        "ask_legal",
+                        "get_agenda",
+                        "unread_summary",
+                        "search_mail",
+                    }
+                ),
+                None,
+            )
+            if filler_tool:
+                _status("tool", filler_tool)
+
+            def run_safely(index):
+                name, args = calls[index]
+                _tool_status.suppressed = True
+                try:
+                    return self._execute_tool_call(name, args)
+                finally:
+                    _tool_status.suppressed = False
+
+            with ThreadPoolExecutor(
+                max_workers=min(5, len(safe_indices))
+            ) as executor:
+                futures = {
+                    index: executor.submit(run_safely, index)
+                    for index in safe_indices
+                }
+
+                for index in safe_indices:
+                    results[index] = futures[index].result()
+
+        # Actions and state-changing tools remain sequential.
+        for index in sequential_indices:
+            name, args = calls[index]
+            results[index] = self._execute_tool_call(name, args)
+
+        return results
+
+    def _gemini_function_calls(self, response):
+        """Extract function calls from a Gemini response."""
+        calls = []
+
+        for function_call in (getattr(response, "function_calls", None) or []):
+            calls.append((
+                function_call.name,
+                dict(function_call.args or {}),
+            ))
+
+        return calls
+
+
+    def _gemini_function_response_parts(self, results):
+        """Convert shared executor results into Gemini function responses."""
+        return [
+            types.Part.from_function_response(
+                name=result["name"],
+                response=result["response"],
+            )
+            for result in results
+        ]
+
+
+    def _ask_gemini(self, text):
+        """Run Gemini with manual, bounded function calling."""
+        self._last_gemini_tool_executed = False
+        response = self.gemini.send_message(text, config=self._gemini_config())
+        executed_any_tool = False
+
+        for round_number in range(MAX_TOOL_ROUNDS):
+            calls = self._gemini_function_calls(response)
+
+            if not calls:
+                return response.text or "", executed_any_tool
+
+            executed_any_tool = self._last_gemini_tool_executed = True
+            results = self._execute_tool_batch(calls)
+
+            response_parts = self._gemini_function_response_parts(results)
+
+            if round_number == MAX_TOOL_ROUNDS - 1:
+                # Give Gemini the final tool results, but do not allow another
+                # round of tool calls.
+                response = self.gemini.send_message(response_parts, config=self._gemini_config(tools=False))
+                return response.text or "", executed_any_tool
+
+            response = self.gemini.send_message(response_parts, config=self._gemini_config())
+
+        return "", executed_any_tool
+
     def _new_gemini_chat(self):
         history = []
+
         for user, reply in self.history:
-            history += [types.Content(role="user", parts=[types.Part(text=user)]),
-                        types.Content(role="model", parts=[types.Part(text=reply)])]
-        return client.chats.create(model=MODEL, history=history, config=types.GenerateContentConfig(
-            system_instruction=self.system, tools=self.tools))
+            history.extend([
+                types.Content(
+                    role="user",
+                    parts=[types.Part(text=user)],
+                ),
+                types.Content(
+                    role="model",
+                    parts=[types.Part(text=reply)],
+                ),
+            ])
+
+        return client.chats.create(
+            model=MODEL,
+            history=history,
+            config=types.GenerateContentConfig(
+                system_instruction=self.system,
+                tools=self.tools,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(
+                    disable=True
+                ),
+            ),
+        )
+    def _execute_groq_tool_batch(self, tool_calls):
+        results = [None] * len(tool_calls)
+        valid_calls = []
+        valid_indices = []
+
+        for index, call in enumerate(tool_calls):
+            try:
+                arguments = json.loads(call.function.arguments or "{}")
+                if not isinstance(arguments, dict):
+                    raise ValueError("Tool arguments must be a JSON object")
+
+                valid_calls.append((call.function.name, arguments))
+                valid_indices.append(index)
+
+            except (json.JSONDecodeError, TypeError, ValueError) as exc:
+                results[index] = {
+                    "name": call.function.name,
+                    "response": {"error": f"Invalid tool arguments: {exc}"},
+                }
+
+        executed = self._execute_tool_batch(valid_calls)
+
+        for index, result in zip(valid_indices, executed):
+            results[index] = result
+
+        return [
+            {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "content": json.dumps(result["response"], default=str),
+            }
+            for call, result in zip(tool_calls, results)
+        ]
 
     def add_turn(self, user: str, reply: str):
         """Record an exchange that happened outside the model (e.g. reading out the saved briefing),
@@ -198,49 +534,127 @@ class Chat:
         self.on_fallback = True
         self.retry_gemini_at = time.time() + RETRY_GEMINI_AFTER
 
-    def send_message(self, text: str) -> Reply:
+    def send_message(self, text):
+        self._start_request(text)
+        try:
+            return self._send_message(text)
+        finally:
+            self._end_request()
+
+    def _send_message(self, text):
         if self._try_gemini():
             try:
-                reply = self.gemini.send_message(text).text or ""
+                reply, _ = self._ask_gemini(text)
                 self._gemini_worked()
                 self.history.append((text, reply))
+                self.last_model = MODEL
                 return Reply(reply, MODEL)
-            except Exception as e:
-                if not _gemini_unavailable(e):
+
+            except Exception as exc:
+                # Do not retry through Groq if Gemini has already executed
+                # tools. A mutation could otherwise happen twice.
+                if getattr(self, "_last_gemini_tool_executed", False):
+                    logging.exception(
+                        "Gemini failed after executing a tool; refusing fallback"
+                    )
                     raise
-                self._gemini_failed(e)
+
+                self._gemini_failed(exc)
+
         reply = self._ask_groq(text)
-        self.last_model = FALLBACK_MODEL
         self.history.append((text, reply))
+        self.last_model = FALLBACK_MODEL
         return Reply(reply, FALLBACK_MODEL)
 
     def send_message_stream(self, text: str):
-        """Like send_message, but yields the reply in pieces as soon as they're generated.
-        The model that answered is in self.last_model afterwards."""
-        if self._try_gemini():
-            full = ""
-            try:
-                for chunk in self.gemini.send_message_stream(text):
-                    if chunk.text:
-                        if not full:
-                            self._gemini_worked()
-                        full += chunk.text
-                        yield chunk.text
-                if not full:
-                    self._gemini_worked()           # Gemini answered, just with no text
-                self.history.append((text, full))
-                return
-            except Exception as e:
-                # once part of the answer has been spoken we can't switch models mid-sentence
-                if full or not _gemini_unavailable(e):
-                    raise
-                self._gemini_failed(e)
-        # the fallback isn't streamed: Groq is fast enough that the whole reply arrives quickly
-        reply = self._ask_groq(text)
-        self.last_model = FALLBACK_MODEL
-        self.history.append((text, reply))
-        yield reply
+        """Like send_message, but yields the reply in pieces as soon as they're generated."""
+        self._start_request(text)
+        try:
+            yield from self._send_message_stream(text)
+        finally:
+            self._end_request()
 
+    def _send_message_stream(self, text: str):
+        self._last_gemini_tool_executed = False
+        
+        if self._try_gemini():
+            executed_any_tool = False
+
+            try:
+                pending = text
+
+                for round_number in range(MAX_TOOL_ROUNDS + 1):
+                    chunks = self.gemini.send_message_stream(pending, config=self._gemini_config())
+
+                    text_parts = []
+                    function_calls = []
+
+                    for chunk in chunks:
+                        # Streaming chunks may contain text or function-call parts.
+                        for candidate in (getattr(chunk, "candidates", None) or []):
+                            content = getattr(candidate, "content", None)
+                            for part in (getattr(content, "parts", None) or []):
+                                function_call = getattr(part, "function_call", None)
+
+                                if function_call and function_call.name:
+                                    function_calls.append((
+                                        function_call.name,
+                                        dict(function_call.args or {}),
+                                    ))
+
+                                if getattr(part, "text", None):
+                                    text_parts.append(part.text)
+
+                    if not function_calls:
+                        reply = "".join(text_parts)
+                        self._gemini_worked()
+                        self.history.append((text, reply))
+                        self.last_model = MODEL
+
+                        # Yield after the response is complete. This avoids
+                        # speaking internal tool-planning text before a tool call.
+                        if reply:
+                            yield reply
+                        return
+
+                    executed_any_tool = True
+                    self._last_gemini_tool_executed = True
+                    results = self._execute_tool_batch(function_calls)
+                    response_parts = self._gemini_function_response_parts(results)
+
+                    if round_number >= MAX_TOOL_ROUNDS - 1:
+                        final_response = self.gemini.send_message(
+                            response_parts, config=self._gemini_config(tools=False))
+                        reply = final_response.text or ""
+                        self._gemini_worked()
+                        self.history.append((text, reply))
+                        self.last_model = MODEL
+
+                        if reply:
+                            yield reply
+                        return
+
+                    pending = response_parts
+
+                raise RuntimeError("Gemini exceeded the maximum tool-call rounds")
+
+            except Exception as exc:
+                if getattr(self, "_last_gemini_tool_executed", False):
+                    logging.exception(
+                        "Gemini streaming failed after executing a tool; "
+                        "refusing fallback to prevent duplicate actions"
+                    )
+                    raise
+
+                self._gemini_failed(exc)
+
+        # Gemini is unavailable: use the existing Groq tool loop.
+        reply = self._ask_groq(text)
+        self.history.append((text, reply))
+        self.last_model = FALLBACK_MODEL
+
+        if reply:
+            yield reply
     def _ask_groq(self, text: str) -> str:
         messages = [{"role": "system", "content": self.system}]
         for user, reply in self.history:
@@ -252,26 +666,18 @@ class Chat:
                 # isn't enough: if the model tries a tool anyway, Groq rejects the whole request)
                 messages.append({"role": "user", "content":
                                  "Stop using tools and answer now with what the results above contain."})
-                return _groq_create(model=FALLBACK_MODEL, messages=messages).choices[0].message.content or ""
-            m = _groq_create(model=FALLBACK_MODEL, messages=messages, tools=self.groq_tools).choices[0].message
+                return CITATION.sub("", _groq_create(model=FALLBACK_MODEL, messages=messages).choices[0].message.content or "")
+            tools = [self.groq_by_name[n] for n in self._tool_names()]
+            m = _groq_create(model=FALLBACK_MODEL, messages=messages, tools=tools).choices[0].message
             if not m.tool_calls:
-                return m.content or ""
+                return CITATION.sub("", m.content or "")
             messages.append({"role": "assistant", "content": m.content or "", "tool_calls": [
                 {"id": c.id, "type": "function",
                  "function": {"name": c.function.name, "arguments": c.function.arguments}}
                 for c in m.tool_calls]})
-            for c in m.tool_calls:
-                try:
-                    fn = self.tools_by_name[c.function.name]
-                    # the model sometimes invents arguments (get_briefing(hours_back=None)): drop them
-                    params = inspect.signature(fn).parameters
-                    args = {k: v for k, v in json.loads(c.function.arguments or "{}").items() if k in params}
-                    result = fn(**args)
-                except Exception as e:
-                    result = {"error": str(e)}
-                messages.append({"role": "tool", "tool_call_id": c.id,
-                                 "content": json.dumps(result, default=str)})
-
+            # Execute the batch and append all results together.
+            tool_results = self._execute_groq_tool_batch(m.tool_calls)
+            messages.extend(tool_results)             
 def make_chat(voice: bool = False, briefing_tool: bool = True) -> Chat:
     """briefing_tool=False is for the chat that writes the briefing, so it can't call itself."""
     system = SYSTEM_TEMPLATE.format(date=date.today().isoformat(), name=CONFIG.get("name", "the user"),

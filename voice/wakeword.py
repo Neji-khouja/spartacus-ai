@@ -62,6 +62,7 @@ def wait_for_wakeword(threshold: float = WAKE_THRESHOLD, show_scores: bool = Tru
                 if show_scores:
                     meter.log(f"[wake] {score:.2f} (mic boost x{gain:.1f})")
                 meter.done()
+                print(flush=True)
                 if hasattr(model, "reset"):
                     model.reset()
                 # the wake word is the last ~1s: its loud blocks tell us how loud your voice is

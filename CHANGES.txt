@@ -1,0 +1,173 @@
+SPARTACUS - CHANGES (17 November 2026)
+======================================
+
+Nothing here is committed yet.
+
+
+1. TOOL SELECTION (cost per request)
+------------------------------------
+Before: every request sent all tool descriptions, now 52 tools, about 4,300 tokens.
+Groq allows 8,000 tokens a minute, so two requests used up a minute's limit.
+
+Now: a request carries
+  - 5 tools that are always useful (web_search, current_time, get_weather,
+    get_stock_quote, enable_tools),
+  - the groups its words point to ("send", "inbox" -> email tools),
+  - the groups used in the last two turns, so "yes" or "change the subject"
+    still has the email tools.
+If the model needs another group, it calls enable_tools("calendar") and gets
+it for the rest of the request.
+
+Groups: news, legal, email, calendar, notes, reminders, pc.
+File: core/tool_groups.py (keywords and groups), core/agent.py.
+
+Measured cost (tool descriptions only):
+  "what is the weather"           5 tools   ~400 tokens
+  "send an email to Sami"        19 tools  ~1,640 tokens
+  "remind me at 8 to call mom"   17 tools  ~1,480 tokens
+  "thanks" (after other turns)   10 tools    ~800 tokens
+  all tools (before)             52 tools  ~4,320 tokens
+Tested live: "What's on my plate tomorrow?" has no keyword. Gemini called
+enable_tools("calendar") itself, then get_agenda.
+
+
+2. EMAIL (Batch 1)
+------------------
+Already in your code, left as is: verified sending through Gmail's Sent
+folder, send status tracking, and duplicate-send protection.
+
+New:
+  - The email being written is kept in code, not in the model's memory.
+    Chat history keeps only text, so the model used to lose the draft id and
+    make a new Gmail draft for every change.
+  - update_draft: change the recipient, subject, body or attachments of the
+    same draft. No more duplicate drafts.
+  - show_draft: "what does the email say?"
+  - delete_draft: needs your spoken yes.
+  - send_draft: no id needed; it sends the email being written.
+  - get_send_status is now a tool: "did it really send?"
+  - The draft's "Should I send it?" counts as the confirmation question, so
+    one "yes" sends it (it used to ask twice).
+  - The confirmation summary includes the email address, and the model is
+    told to read it word for word.
+Contact lookup (earlier today):
+  - Platform addresses (invitations@, alerts@, newsletters...) are never
+    picked. A person's name used to match invitations@linkedin.com.
+  - Addresses from the To line come only from mail you sent, not from mass
+    emails with hundreds of recipients.
+Tested: draft -> change subject (same draft) -> show -> delete with yes.
+Nothing was sent.
+
+
+3. NEWS AND AI RESEARCH (Batch 1)
+---------------------------------
+  - One sentence per story (at most 25 words), not 2-3. The briefing went
+    from about 9 minutes to about 3.
+  - Raw RSS HTML is never read aloud. That happened when a summary request
+    failed (Guardian <p> tags, Hacker News "Article URL... Points").
+  - Smaller summary requests: 3,000 characters per article instead of 7,000.
+    Three articles of 7,000 is what timed out (504).
+  - AI research: said only when something qualifies. Otherwise it stays
+    silent and prints the reason in the terminal. At most 1 item, and the
+    significance bar was raised from 6 to 8.
+  - Kokoro's "WARNING:phonemizer" messages are hidden (harmless).
+Already in your code: article extraction when RSS text is thin, caching,
+paper/model/company classification.
+Still to watch: Gemini scores papers generously. One routine arXiv paper
+still passed at 8. If that keeps happening, raise MIN_SIGNIFICANCE_SCORE
+to 9 in core/news_summarizer.py.
+
+
+4. CALENDAR (Batch 2)
+---------------------
+  - find_events: by title words and/or a day ("dentist", "Friday"). The
+    results are numbered, so "move the second one" works.
+  - update_event: move, rename or change the length. Needs your yes.
+  - delete_event: needs your yes. Google is asked afterwards whether it's
+    really gone.
+  - create_event now checks that Google confirmed the event was saved.
+  - Title matching forgives speech-recognition spelling.
+Tested: create, move and delete a "Spartacus test" event. It was removed.
+
+
+5. NOTES AND REMINDERS (Batch 3)
+--------------------------------
+  - search_notes, update_note, delete_note (delete needs your yes).
+  - update_reminder: "move the bank reminder to tomorrow at 9".
+  - A time that already passed today means tomorrow: "remind me at 8" said
+    at 10:00 rings tomorrow at 8. It used to refuse.
+  - remove_todo and cancel_reminder now use the same code-enforced
+    confirmation as email. Before, they trusted the model to pass
+    confirmed=True, which it could do without asking you.
+Tested, and the test notes and reminders were removed.
+
+
+6. PC (Batch 4)
+---------------
+  - open_site accepts web addresses: "open wikipedia.org",
+    "open github.com/NejiKhouja". Only http(s) is opened, never a file or
+    program (notepad.exe, C:/..., file:// are refused).
+  - Apps are still limited to the list in config.yaml. There is
+    deliberately no way to run arbitrary commands.
+Nothing destructive exists on the PC side, so no confirmation was needed.
+
+
+7. AGENT AND VOICE RELIABILITY (Batch 5)
+----------------------------------------
+Confirmation (core/confirm.py):
+  - "Yes, send it." and "Yes please, go ahead." count as yes. The strict
+    version only accepted a bare "yes".
+  - "Yes, but change the subject" is not a yes.
+  - A confirmation question must be answered by the very next thing you
+    say. A "yes" two turns later, meant for something else, no longer
+    confirms an old question.
+Tool arguments:
+  - Numbers sent as text ("5", "2.0") are converted. Impossible values give
+    a clear error ("'hours_back' must be a number") instead of a crash
+    inside the tool.
+Fallback:
+  - Fixed: after Gemini had already run a tool, a failure could still hand
+    the same request to Groq, which could repeat the action (send, delete).
+    The check never fired in send_message.
+Terminal:
+  - A failing tool prints one line, not two full tracebacks.
+  - Removed two unused methods and a commented-out block in core/agent.py.
+Startup:
+  - Fixed "cannot import name 'clone' from partially initialized module
+    'sklearn.base'". The embeddings model loaded in the background while the
+    wake word loaded on the main thread, and both imported sklearn at once.
+    The library is now imported first (core/embeddings.py); only the model
+    loads in the background.
+Speech:
+  - A failed or empty transcription asks you to repeat ("Sorry, I didn't
+    catch that") and stays in the conversation. Before, it went back to
+    the wake word. After two misses in a row it gives up.
+  - Parts of a transcript Whisper wasn't sure of (avg_logprob below -1.0)
+    are dropped. That's what produced "Weki etra, omnyna...". Clear speech
+    scores about -0.3.
+  - "Thank you. That's it." and "No, that's it." end the conversation.
+
+
+8. NOT DONE, AND WHY
+--------------------
+  - Interrupting Spartacus while it speaks: needs a second microphone
+    listener during playback (the wake-word interrupt discussed earlier).
+    It's a separate change.
+  - "Synchronize speech and playback / meter": no concrete problem was
+    described, and the current logs look in sync.
+  - "Improve parallel tool calls", "Gemini/Groq orchestration": already
+    in your code. Only the fallback bug above was fixed.
+
+
+FILES CHANGED
+-------------
+New:     core/tool_groups.py, CHANGES.txt
+Changed: core/agent.py, core/confirm.py, core/briefing.py,
+         core/news_summarizer.py, tools/mailout.py, tools/contacts.py,
+         tools/gcal.py, tools/notes.py, tools/reminders.py, tools/pc.py,
+         voice/listen.py, voice/speak.py, voice_agent.py
+
+When you add a tool: import it in core/agent.py and add it to TOOLS (as
+before), then add its name to a group in core/tool_groups.py. If you forget
+the group, the tool is sent with every request: it still works, it just
+costs tokens each time.

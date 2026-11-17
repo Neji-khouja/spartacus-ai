@@ -1,0 +1,498 @@
+
+import hashlib
+import json
+import logging
+import re
+import threading
+import time
+
+from core.gemini_client import client, MODEL, types
+
+
+MIN_DESCRIPTION_LENGTH = 350
+MIN_ARTICLE_LENGTH = 500
+MAX_STORIES_PER_REQUEST = 8
+MAX_TEXT_PER_STORY = 3000      # enough for one sentence; 7000 made the request time out (504)
+
+# Only these categories qualify for the AI research briefing.
+RESEARCH_CATEGORIES = {
+    "research_paper",
+    "research_announcement",
+}
+
+VALID_CATEGORIES = {
+    "research_paper",
+    "research_announcement",
+    "model_release",
+    "company_news",
+}
+
+MIN_RELEVANCE_SCORE = 7
+MIN_SIGNIFICANCE_SCORE = 8      # 6 let routine arXiv papers through
+
+CACHE_TTL = 12 * 60 * 60
+
+_cache = {}
+_cache_lock = threading.Lock()
+
+
+
+def clean_text(value: str) -> str:
+    value = re.sub(r"<[^>]+>", " ", value or "")
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
+
+
+def rss_description_is_useful(description: str) -> bool:
+    """
+    Return True when the RSS description is sufficiently
+    informative to use without downloading the article.
+    """
+    text = clean_text(description)
+
+    if len(text) < MIN_DESCRIPTION_LENGTH:
+        return False
+
+    weak_phrases = (
+        "read more",
+        "click here",
+        "continue reading",
+        "read the full story",
+        "find out more",
+        "learn more",
+    )
+
+    lowered = text.lower()
+
+    if any(phrase in lowered for phrase in weak_phrases):
+        return False
+
+    # A description consisting mostly of a link or boilerplate
+    # should not be treated as a useful article summary.
+    if len(re.findall(r"https?://", text)) > 1:
+        return False
+
+    return True
+
+
+def needs_article_extraction(story: dict) -> bool:
+    """
+    Avoid downloading an article if its RSS description
+    already provides enough information.
+    """
+    description = story.get("summary", "")
+    return not rss_description_is_useful(description)
+
+
+def story_source_text(story: dict) -> str:
+    """
+    Prefer extracted article text when available.
+    Otherwise use the RSS description.
+    """
+    article = clean_text(story.get("article_text", ""))
+
+    if len(article) >= MIN_ARTICLE_LENGTH:
+        return article[:MAX_TEXT_PER_STORY]
+
+    return clean_text(story.get("summary", ""))[:MAX_TEXT_PER_STORY]
+
+
+# ---------------------------------------------------------
+# Summarization cache
+# ---------------------------------------------------------
+
+def _cache_key(stories: list[dict]) -> str:
+    content = []
+
+    for story in stories:
+        content.append({
+            "title": story.get("title", ""),
+            "link": story.get("link", ""),
+            "text": story_source_text(story),
+        })
+
+    raw = json.dumps(content, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _get_cached(key: str):
+    with _cache_lock:
+        item = _cache.get(key)
+
+        if not item:
+            return None
+
+        timestamp, value = item
+
+        if time.time() - timestamp > CACHE_TTL:
+            del _cache[key]
+            return None
+
+        return value
+
+
+def _save_cached(key: str, value):
+    with _cache_lock:
+        _cache[key] = (time.time(), value)
+
+
+# ---------------------------------------------------------
+# Gemini response parsing
+# ---------------------------------------------------------
+
+def _parse_response(raw: str) -> list[dict]:
+    raw = (raw or "").strip()
+
+    # Defensive cleanup in case the model adds Markdown fences.
+    raw = re.sub(r"^```(?:json)?\s*", "", raw)
+    raw = re.sub(r"\s*```$", "", raw)
+
+    parsed = json.loads(raw)
+
+    if not isinstance(parsed, list):
+        raise ValueError("Gemini returned an invalid JSON structure.")
+
+    return parsed
+
+
+# ---------------------------------------------------------
+# AI research classification and summarization
+# ---------------------------------------------------------
+
+def evaluate_ai_research(stories: list[dict]) -> list[dict]:
+    """
+    Classify and summarize candidate AI stories.
+
+    Only research papers and research announcements are
+    returned in the research briefing.
+
+    Model releases and general company news are classified
+    but excluded from this briefing.
+    """
+    candidates = []
+
+    for index, story in enumerate(stories[:MAX_STORIES_PER_REQUEST]):
+        source_text = story_source_text(story)
+
+        if len(source_text) < 100:
+            continue
+
+        candidates.append({
+            "id": f"story_{index}",
+            "title": clean_text(story.get("title", "")),
+            "source": story.get("source", ""),
+            "link": story.get("link", ""),
+            "published": story.get("published", ""),
+            "content": source_text,
+        })
+
+    if not candidates:
+        return []
+
+    cache_key = _cache_key(stories[:MAX_STORIES_PER_REQUEST])
+    cached = _get_cached(cache_key)
+
+    if cached is not None:
+        return cached
+
+    prompt = f"""
+You are the research editor for Spartacus, a personal AI assistant.
+
+Your task is to evaluate the following candidate AI stories.
+
+IMPORTANT:
+Do not assume that every story about AI is research.
+
+Classify each story into exactly one category:
+
+1. research_paper
+   A scientific paper, preprint, or substantive technical paper.
+
+2. research_announcement
+   A genuine research result or technical finding announced by
+   a research organisation or laboratory.
+
+3. model_release
+   A new AI model, model version, or significant model update.
+
+4. company_news
+   Funding, partnerships, business news, product marketing,
+   general company announcements, and other non-research news.
+
+RESEARCH BRIEFING RULES:
+
+- Only research_paper and research_announcement can qualify.
+- A model release is not automatically research.
+- An OpenAI, Google, or other company announcement is not
+  automatically a research breakthrough.
+- Do not call something a breakthrough unless the source
+  supports that level of significance.
+- Do not invent technical details, benchmarks, results,
+  comparisons, or capabilities.
+- Do not infer findings from a title alone.
+- If the available content is insufficient, mark it irrelevant.
+- Prefer substantive technical contributions over routine
+  incremental updates.
+- A paper being newly published does not automatically make
+  it important.
+- Evaluate relevance and significance separately.
+
+SCORING:
+
+relevance_score: integer from 0 to 10.
+How relevant is this to meaningful AI research?
+
+significance_score: integer from 0 to 10.
+How important is the actual contribution?
+
+qualifies_for_research:
+true only when the category is research_paper or
+research_announcement, the content is sufficient, and relevance_score is at least 7
+and significance_score is at least 8.
+
+For every story, return:
+- id
+- category
+- relevance_score
+- significance_score
+- qualifies_for_research
+- reason
+- summary
+
+The summary must be ONE factual sentence of at most 25 words.
+If the story does not qualify, its summary can be an empty string.
+
+Return ONLY valid JSON: an array of objects.
+Do not include Markdown fences or commentary.
+
+CANDIDATE STORIES:
+{json.dumps(candidates, ensure_ascii=False)}
+"""
+
+    try:
+        response = client.models.generate_content(
+            model=MODEL,
+            contents=prompt,
+            config=types.GenerateContentConfig(
+                temperature=0.2,
+                response_mime_type="application/json",
+            ),
+        )
+
+        results = _parse_response(response.text)
+
+    except Exception:
+        logging.exception("AI research evaluation failed")
+        raise
+
+    by_id = {story["id"]: story for story in candidates}
+    accepted = []
+
+    for result in results:
+        if not isinstance(result, dict):
+            continue
+
+        story_id = result.get("id")
+
+        if story_id not in by_id:
+            continue
+
+        category = result.get("category")
+
+        if category not in VALID_CATEGORIES:
+            continue
+
+        try:
+            relevance = int(result.get("relevance_score", 0))
+            significance = int(result.get("significance_score", 0))
+        except (TypeError, ValueError):
+            continue
+
+        # Enforce the rules in Python too. Do not rely only
+        # on the model to decide what qualifies.
+        qualifies = (
+            category in RESEARCH_CATEGORIES
+            and result.get("qualifies_for_research") is True
+            and relevance >= MIN_RELEVANCE_SCORE
+            and significance >= MIN_SIGNIFICANCE_SCORE
+        )
+
+        if not qualifies:
+            continue
+
+        original = by_id[story_id]
+
+        summary = clean_text(result.get("summary", ""))
+
+        if not summary:
+            continue
+
+        accepted.append({
+            **original,
+            "category": category,
+            "relevance_score": relevance,
+            "significance_score": significance,
+            "reason": clean_text(result.get("reason", "")),
+            "summary": summary,
+        })
+
+    accepted.sort(
+        key=lambda item: (
+            item["significance_score"],
+            item["relevance_score"],
+        ),
+        reverse=True,
+    )
+
+    _save_cached(cache_key, accepted)
+
+    return accepted
+
+def ai_research_briefing(stories: list[dict]) -> dict:
+    """
+    Distinguish between:
+    - No candidates from the feeds.
+    - Candidates evaluated, but none qualified.
+    - Gemini evaluation failure.
+    - Successful research results.
+    """
+    candidates = [
+        story for story in stories
+        if len(story_source_text(story)) >= 100
+    ]
+
+    if not candidates:
+        return {
+            "status": "no_candidates",
+            "has_research": False,
+            "message": "I couldn't find any AI research items in today's feeds.",
+            "stories": [],
+        }
+
+    try:
+        accepted = evaluate_ai_research(candidates)
+    except Exception:
+        return {
+            "status": "error",
+            "has_research": False,
+            "message": "I couldn't evaluate today's AI research right now.",
+            "stories": [],
+        }
+
+    if not accepted:
+        return {
+            "status": "no_research",
+            "has_research": False,
+            "message": "There isn't any particularly significant new AI research to report today.",
+            "stories": [],
+        }
+
+    return {
+        "status": "ok",
+        "has_research": True,
+        "message": "",
+        "stories": accepted,
+    }
+
+def summarize_articles(stories: list[dict]) -> list[dict]:
+    """
+    Summarize extracted articles whose RSS descriptions are inadequate.
+
+    All eligible articles are summarized in one Gemini request.
+    Stories with useful RSS descriptions are left unchanged.
+    """
+    eligible = []
+
+    for index, story in enumerate(stories):
+        article = clean_text(story.get("article_text", ""))
+
+        if (
+            len(article) >= MIN_ARTICLE_LENGTH
+            and needs_article_extraction(story)
+        ):
+            eligible.append({
+                "id": f"article_{index}",
+                "title": clean_text(story.get("title", "")),
+                "content": article[:MAX_TEXT_PER_STORY],
+            })
+
+    if not eligible:
+        return stories
+
+    cache_key = "article_summaries:" + _cache_key([
+        {
+            "title": item["title"],
+            "link": stories[int(item["id"].split("_")[1])].get("link", ""),
+            "article_text": item["content"],
+        }
+        for item in eligible
+    ])
+
+    cached = _get_cached(cache_key)
+
+    if cached is not None:
+        summaries = cached
+    else:
+        prompt = f"""
+You are a factual news editor for a personal voice assistant.
+
+Summarize each article using only the supplied content.
+
+Rules:
+- Write ONE sentence of at most 25 words per article: the main development.
+- Keep the key names and figures; leave out background.
+- Do not invent facts or conclusions.
+- Do not repeat the headline unnecessarily.
+- Use clear language suitable for spoken delivery.
+
+Return ONLY valid JSON as an array of objects:
+[
+  {{"id": "article_0", "summary": "..."}}
+]
+
+ARTICLES:
+{json.dumps(eligible, ensure_ascii=False)}
+"""
+
+        try:
+            response = client.models.generate_content(
+                model=MODEL,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                ),
+            )
+
+            results = _parse_response(response.text)
+
+            summaries = {}
+
+            for item in results:
+                if not isinstance(item, dict):
+                    continue
+
+                article_id = item.get("id")
+                summary = clean_text(item.get("summary", ""))
+
+                if article_id and summary:
+                    summaries[article_id] = summary
+
+            _save_cached(cache_key, summaries)
+
+        except Exception:
+            logging.exception("Article summarization failed")
+            return stories
+
+    updated = []
+
+    for index, story in enumerate(stories):
+        story = dict(story)
+        summary = summaries.get(f"article_{index}")
+
+        if summary:
+            story["summary_for_briefing"] = summary
+
+        updated.append(story)
+
+    return updated

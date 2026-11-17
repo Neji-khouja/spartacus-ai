@@ -119,19 +119,30 @@ def record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, 
 # words Whisper gets wrong without a hint ("Sousse" came out as "Suisse", "harissa" as "hergma")
 VOCABULARY = "Spartacus, Sousse, Tunis, Tunisia, leblebi, lablabi, harissa, couscous, briefing."
 
+MIN_LOGPROB = -1.0      # Whisper's own threshold for "not sure": below it the words are guesses
+
 def transcribe(audio, language="en") -> str:
     buf = io.BytesIO()
     sf.write(buf, audio, RATE, format="WAV")
-    client = Groq(api_key=os.environ["GROQ_API_KEY"])
+    # 15s and one retry: a dropped connection otherwise hangs for minutes (60s x 3 tries)
+    client = Groq(api_key=os.environ["GROQ_API_KEY"], timeout=15, max_retries=1)
     result = client.audio.transcriptions.create(
         file=("speech.wav", buf.getvalue()),
         model="whisper-large-v3-turbo",
         language=language,
-        response_format="text",
+        response_format="verbose_json",
         temperature=0,
         prompt=VOCABULARY,
     )
-    text = result if isinstance(result, str) else result.text
+    segments = getattr(result, "segments", None) or []
+    if segments:
+        get = lambda seg, k, d: seg.get(k, d) if isinstance(seg, dict) else getattr(seg, k, d)
+        kept = [get(seg, "text", "") for seg in segments if get(seg, "avg_logprob", 0) >= MIN_LOGPROB]
+        if len(kept) < len(segments):
+            print(f"  (dropped {len(segments) - len(kept)} unsure part(s) of the transcript)", flush=True)
+        text = " ".join(t.strip() for t in kept)
+    else:
+        text = result if isinstance(result, str) else result.text
     return _drop_hallucinations(_dedupe(text))
 
 # Whisper makes these up from noise or silence: they're subtitle credits from its training data.
