@@ -1,3 +1,4 @@
+import re
 import time
 import feedparser
 import requests
@@ -81,7 +82,10 @@ def fetch_candidates(topic: str, hours_back: int = 36, limit: int = 40) -> list[
 
 def get_news(topic: str, hours_back: int = 36) -> list[dict]:
     """Get recent news headlines for a topic: politics, tech, business or tunisia (in French)."""
-    return [{k: i[k] for k in ("title", "summary", "link", "source")} for i in pick_news(topic, hours_back)]
+    # short plain-text summaries: the raw feed text (HTML, up to 1,200 characters a story) would be
+    # re-sent to the model in every later round of the request
+    return [{"title": i["title"], "summary": re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", i["summary"] or "")).strip()[:250],
+             "link": i["link"], "source": i["source"]} for i in pick_news(topic, hours_back)]
 
 def pick_news(topic: str, hours_back: int = 36) -> list[dict]:
     """get_news with the ranker's notes kept: each story also has score, explore (an exploration

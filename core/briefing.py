@@ -129,6 +129,7 @@ def _sections():
     from tools.stocks import get_stock_quote
     from core.news_summarizer import (
         ai_research_briefing,
+        drop_repeats,
         summarize_articles,
     )
 
@@ -252,10 +253,13 @@ def _sections():
                 if story["title"] not in said
             ]
 
-            main = [
+            # a few spare candidates, so a repeat dropped below still leaves STORIES_PER_TOPIC
+            candidates = [
                 story for story in fresh
                 if not story["explore"]
-            ][:STORIES_PER_TOPIC]
+            ][:STORIES_PER_TOPIC + 3]
+
+            main = drop_repeats(sorted(said), candidates)[:STORIES_PER_TOPIC]
 
             explore.extend(
                 story for story in fresh

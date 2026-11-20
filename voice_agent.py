@@ -179,6 +179,7 @@ def conversation(chat, greeter, since_last: float):
     try:
         _conversation(chat, greeter, since_last)
     finally:
+        chat.reset()                        # the next wake word starts a fresh conversation
         with alert_lock:
             busy.clear()
             items, held_alerts[:] = list(held_alerts), []

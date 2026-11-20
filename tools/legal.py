@@ -6,7 +6,9 @@ TIMEOUT = 150
 
 def ask_legal(question: str) -> dict:
     """Answer a question about Tunisian law (codes, articles, rights, contracts, procedures) from the
-    legal document database. Pass the user's question in full. Returns the answer and its legal sources."""
+    legal document database. Pass the user's question in full. Give the answer in two or three spoken
+    sentences, name the law and article it comes from, and say once that this is general information,
+    not legal advice."""
     try:
         r = httpx.post(f"{LEGAL_API}/ask", json={"question": question}, timeout=TIMEOUT)
         r.raise_for_status()

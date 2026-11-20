@@ -7,15 +7,15 @@ STORY_STRENGTH = 1.0
 MIN_MATCH = 0.25       # below this similarity we don't know which story the user means
 
 def like_topic(keyword: str) -> str:
-    """Record that the user wants MORE of a topic. Pass a short topic of one to three words
-    (e.g. 'iran', 'AI', 'nvidia earnings'). Call again for several topics."""
+    """Record that the user wants MORE of a general topic ('I like AI news'). Pass one to three words
+    (e.g. 'iran', 'nvidia earnings'). Call again for several topics."""
     update_preference(keyword, +1.0, "like")                      # keyword baseline
     memory.add_vote(keyword, embeddings.embed(keyword)[0], +TOPIC_STRENGTH, "topic")
     return f"Noted: more {keyword}."
 
 def dislike_topic(keyword: str) -> str:
-    """Record that the user wants LESS of a topic. Pass a short topic of one to three words
-    (e.g. 'iran', 'crypto', 'celebrity gossip'). Call again for several topics."""
+    """Record that the user wants LESS of a general topic. Pass one to three words
+    (e.g. 'crypto', 'celebrity gossip'). Call again for several topics."""
     update_preference(keyword, -1.0, "dislike")
     memory.add_vote(keyword, embeddings.embed(keyword)[0], -TOPIC_STRENGTH, "topic")
     return f"Noted: less {keyword}."
@@ -32,13 +32,13 @@ def _rate_story(about: str, sign: float) -> str:
     return f'Noted: {"more" if sign > 0 else "less"} like "{shown[j]["title"]}".'
 
 def like_story(about: str) -> str:
-    """The user liked a specific news story you just told them about. Pass a few words that
-    describe that story (e.g. 'the Nvidia chip export story')."""
+    """The user liked a specific news story you just told them about ('I liked the one about Nvidia').
+    Pass a few words that describe that story."""
     return _rate_story(about, +1.0)
 
 def dislike_story(about: str) -> str:
-    """The user did NOT like a specific news story you just told them about, or wants fewer stories
-    like it. Pass a few words that describe that story."""
+    """The user did NOT like a specific news story you just told them about ('less of that'). Pass a
+    few words that describe that story."""
     return _rate_story(about, -1.0)
 
 def show_preferences() -> dict:

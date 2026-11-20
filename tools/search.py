@@ -7,7 +7,7 @@ import requests
 from core.config import CONFIG
 
 HEADERS = {"User-Agent": "spartacus-assistant/0.1 (personal project)"}
-SUMMARY_CHARS = 600            # per result: enough for the facts, and keeps the model's token use down
+SUMMARY_CHARS = 450           # per result: enough for the facts, and keeps the model's token use down
 MAX_RESULTS = 4
 CACHE_SECONDS = 600            # the same question within 10 minutes costs no credit
 _cache = {}                    # (provider, query, lang) -> (timestamp, results)
@@ -137,9 +137,8 @@ def _chain() -> list[tuple[str, str]]:
     return chain
 
 def web_search(query: str, lang: str = "en") -> list[dict]:
-    """Search the web for current events, news, prices, sports results, facts, people and opening hours.
-    Use specific keywords with years, e.g. '2026 UEFA Champions League final', not 'latest winner'.
-    lang is the search language: 'en' (default), 'fr' for French queries, e.g. about Tunisia, or 'ar'."""
+    """Search the web: current events, prices, sports, facts, opening hours. Use specific keywords with
+    the year ('2026 Champions League final'). lang: 'en', 'fr' (e.g. Tunisia) or 'ar'."""
     lang = lang if lang in ("en", "fr", "ar") else "en"
     chain = _chain()
     for i, (provider, key) in enumerate(chain):

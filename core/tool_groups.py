@@ -8,10 +8,12 @@ If the model needs something else it calls enable_tools, and the group is added 
 of the request."""
 import re
 
-ALWAYS = ["web_search", "current_time", "get_weather", "get_stock_quote", "enable_tools"]
+ALWAYS = ["web_search", "enable_tools"]    # the time is in the system prompt
 
 GROUPS = {
-    "news": (r"\bnews|brief|headline|stor(y|ies)|article|topic|\blike|dislike|prefer|more of|less of",
+    # "like" only counts as a preference ("I like...", "more like this"), not as in "weather like?"
+    "news": (r"\bnews|brief|headline|stor(y|ies)|article|topic|\bi (really |also )?(like|love|enjoy)\b|"
+             r"\bmore like\b|\blike (this|that|the) (one|story|article|topic)|dislike|prefer|more of|less of",
              ["get_news", "get_briefing", "like_topic", "dislike_topic", "like_story", "dislike_story",
               "show_preferences"]),
     "legal": (r"\blaws?\b|legal|lawyer|court|tribunal|contract|\brights?\b|penal|illegal|allowed to|\bloi\b|"
@@ -33,7 +35,13 @@ GROUPS = {
                   ["set_timer", "set_reminder", "list_reminders", "update_reminder", "cancel_reminder"]),
     "pc": (r"\bopen|launch|\bstart\b|volume|mute|louder|quieter|softer|pause|\bplay\b|resume|skip|"
            r"next song|previous|battery|memory|browser|website|\bsite\b|on google|show me|\.com\b",
-           ["open_app", "open_site", "search_browser", "media", "system_status"]),
+           ["open_app", "open_site", "search_browser", "media", "system_status", "current_time"]),
+    "weather": (r"weather|forecast|rain|umbrella|temperature|degrees|sunny|cloud|wind|snow|storm|"
+                r"\bhot\b|\bcold\b|\bwarm\b|humid|jacket|what should i wear",
+                ["get_weather"]),
+    "stocks": (r"stocks?\b|shares?\b|share price|nasdaq|ticker|market|invest|\bnvda\b|\baapl\b|\bmsft\b|"
+               r"\btesla\b|\bnvidia\b|how much is .* (worth|trading)",
+               ["get_stock_quote"]),
 }
 
 _requested: set = set()      # groups the model asked for with enable_tools during the current request
@@ -41,7 +49,7 @@ _requested: set = set()      # groups the model asked for with enable_tools duri
 
 def enable_tools(group: str) -> dict:
     """Make more tools available for this request, when none of your current tools can do what the
-    user asks. group is one of: news, legal, email, calendar, notes, reminders, pc."""
+    user asks. group is one of: news, legal, email, calendar, notes, reminders, pc, weather, stocks."""
     g = group.lower().strip()
     if g not in GROUPS:
         return {"error": f"Unknown group '{group}'.", "groups": sorted(GROUPS)}

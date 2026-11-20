@@ -42,9 +42,8 @@ def unread_summary(count: int = 5) -> dict:
     return _list("is:unread in:inbox", count)
 
 def search_mail(query: str, count: int = 5) -> dict:
-    """Search the user's email with Gmail search words (e.g. 'from:amazon', 'subject:invoice', 'internship',
-    'after:2026-11-08 before:2026-11-10'). Returns sender, subject and a short snippet. Read only.
-    count: up to 25; use 25 when the user asks for all emails of a day."""
+    """Search the user's email with Gmail syntax ('from:amazon', 'subject:invoice', 'after:2026-11-08
+    before:2026-11-10'). Returns sender, subject, snippet. count up to 25 (use 25 for 'all emails of a day')."""
     found = _list(query, count)
     words = [w for w in re.findall(r"\w+", query) if len(w) >= 3]
     if not found.get("emails") and ":" not in query and len(words) > 1:

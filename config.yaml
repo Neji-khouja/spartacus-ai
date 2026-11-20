@@ -17,6 +17,9 @@ sites:
   linkedin: "https://www.linkedin.com"
 
 wake_threshold: 0.5
+# how many past exchanges (what you said + the reply) the model sees. Older ones, and the raw
+# results of tools from earlier turns, are dropped. Everything is forgotten when a conversation ends.
+history_turns: 6
 search_model: gemini-3.1-flash-lite    # gemini-2.5-* is closed to new users (404)
 search_provider: gemini
 name: Neji          

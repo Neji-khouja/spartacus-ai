@@ -147,6 +147,66 @@ Speech:
     scores about -0.3.
   - "Thank you. That's it." and "No, that's it." end the conversation.
 
+Conversation history (added after the first commit):
+  - The model sees only the last few exchanges, as text: what you said and
+    the reply. Set the number with history_turns in config.yaml (default 6,
+    0 = none). Before, the Gemini chat kept every turn including the raw
+    results of every tool (search results, emails, news), and resent all of
+    it with each request.
+  - The task in progress isn't lost when its first turn is dropped: while an
+    email is unsent, one line about it (recipient, address, subject) is
+    added to the model's instructions, and the email tools stay available.
+    Pending confirmations and calendar results were already kept in code.
+  - When a conversation ends (back to the wake word), the history is
+    cleared. An unsent email is kept: it's a real Gmail draft.
+  Files: core/agent.py, tools/mailout.py, voice_agent.py, config.yaml
+
+Fewer tokens, round two:
+  - "like" no longer sends the news tools: "What's the weather like?" carries
+    5 tools. It only counts as a preference in "I like...", "more like this",
+    "like that story" (core/tool_groups.py).
+  - Shorter descriptions for draft_email, update_draft, update_event,
+    create_event, find_events, web_search and search_mail. Arguments, the
+    confirmation rule and the "read it out" rules were kept.
+  - Smaller tool results: get_news returns plain text of at most 250
+    characters per story (it was raw HTML up to 1,200): about 1,800 -> 870
+    tokens. web_search summaries 600 -> 450 characters: 765 -> 630 tokens.
+    Mail and calendar results were already small.
+  - Measured (Gemini prompt tokens): weather question 1,630 -> 1,072;
+    email request 2,360 -> 2,257.
+  - Rules that belong to one tool moved from the system prompt into that
+    tool's description (legal answer format, like/dislike, timer vs
+    reminder, open_app/open_site, update_draft). They are now sent only
+    when the tool is. Global rules stayed: identity, confirmations,
+    web_search use, "cite only tool sources". System prompt 666 -> 479 tokens.
+  - The current date AND time are added to the system prompt on every
+    request, so "what time is it" needs no tool (and the date no longer goes
+    stale after midnight). current_time moved to the pc group.
+  - get_stock_quote left the always-sent set: it has its own "stocks" group
+    (stock, share, nasdaq, ticker, market, NVDA...). Always sent now:
+    web_search, get_weather, enable_tools.
+  - Measured (Gemini prompt tokens): weather question 1,630 -> 772 (3 tools);
+    email request 2,360 -> 1,957 (17 tools).
+  - Checked live: time, Nvidia stock, a timer and "I liked the story about
+    Nvidia" each called the right tool.
+  - Weather also has its own group (weather, forecast, rain, umbrella, hot,
+    cold...). Always sent: web_search and enable_tools only.
+
+Repeated stories in the briefing:
+  - Cause: the old check compares stories as vectors and drops them above
+    0.9 similarity. Two articles on one event score 0.55-0.80 ("Anthropic
+    tumbles after IPO" vs "Anthropic's historic debut" = 0.55), the same as
+    two different events about one company, so no cutoff can separate them.
+  - Fix: drop_repeats() in core/news_summarizer.py. For each topic, one
+    short Gemini request with titles only: the stories already said plus the
+    candidates (3 spares), and it returns the ones about the same event.
+    Same company but a different event is kept. If the request fails, the
+    stories are kept and a line is printed. Skipped repeats are printed as
+    "[briefing] skipped repeat: ...".
+  - Tested: the Anthropic IPO and Nvidia sell-off repeats, and a second
+    Jenrick headline, were dropped; the California Nvidia probe was kept.
+    A real briefing had no repeats.
+
 
 8. NOT DONE, AND WHY
 --------------------
@@ -171,3 +231,40 @@ When you add a tool: import it in core/agent.py and add it to TOOLS (as
 before), then add its name to a group in core/tool_groups.py. If you forget
 the group, the tool is sent with every request: it still works, it just
 costs tokens each time.
+
+
+These are all the token-saving techniques from this chat. Gemini prompt tokens for the same request went like this:
+
+Weather question: 5,166 → 772.
+Email request: 5,171 → 1,957.
+The first four sections are tokens per request. The last two are the briefing and what already existed.
+
+Which tools a request carries (core/tool_groups.py)
+Tool groups. The 52 tools are split into 9 groups: news, legal, email, calendar, notes, reminders, pc, weather and stocks. A request carries only the groups its words match, such as "send" for email or "remind" for reminders.
+Always-sent set cut to 2 tools. Only web_search and enable_tools are sent every time. Weather, stocks and current_time moved into groups.
+enable_tools. If a request has no keyword, like "What's on my plate tomorrow?", the model asks for the group it needs and gets it for that request.
+Two-turn memory of groups. "Yes" or "change the subject" keeps the email tools without matching a keyword again. The groups drop off after two turns.
+Keyword fix. "like" only counts as a preference in phrases like "I like…" or "more like this". "What's the weather like?" no longer sends the 7 news tools, which saved about 600 tokens.
+Conversation history (core/agent.py)
+Short history. The model sees only the last 6 exchanges as text. You can change this with history_turns in config.yaml.
+Old tool results dropped. Search results, emails and news from earlier turns are no longer re-sent.
+Reset when a conversation ends. The next wake word starts with an empty history.
+Active-task line. An unsent email adds one line to the instructions: recipient, address and subject. So dropping old turns doesn't lose it.
+System prompt and descriptions
+Tool-specific rules moved into tool descriptions. This covers the legal answer format, like/dislike, timer versus reminder, open app and open site. The prompt went from 666 to 479 tokens, and those rules are now sent only with their tool.
+Shorter descriptions for draft_email, update_draft, update_event, create_event, find_events, web_search and search_mail. All constraints stayed.
+Time in the system prompt. The current date and time are added to each request, so "what time is it" needs no tool and no extra round.
+Smaller tool results
+News: plain text at most 250 characters per story, instead of raw HTML up to 1,200. This cut it from about 1,800 to 870 tokens.
+Web search: summaries cut from 600 to 450 characters, so about 765 to 630 tokens.
+The briefing
+One sentence per story (at most 25 words). The briefing went from about 9 minutes spoken to about 3.
+Smaller summary requests: 3,000 characters of an article instead of 7,000.
+No raw HTML: it is stripped before text reaches the model or is read aloud.
+AI research is mentioned only if it clears the significance bar. Otherwise it costs nothing to say.
+Already in your code, which I kept
+Caching of web searches, feeds, articles and summaries.
+A tool-round limit: at most 6 rounds, and the last round has no tools.
+Calendar and mail results that were already short, such as 120-character snippets.
+Not done
+Tightening the web search paragraph and the routing sentences in the system prompt. It would save about 150 to 200 tokens per round, and I'd do it if you hit the Groq limit often.

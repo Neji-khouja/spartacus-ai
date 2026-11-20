@@ -51,9 +51,8 @@ def next_event() -> dict:
     return _fmt(items[0]) if items else {"note": "Nothing scheduled in the next 30 days."}
 
 def create_event(title: str, when: str, duration_minutes: int = 60) -> dict:
-    """Add an event to the user's Google Calendar. 'when' is the user's own words ('tomorrow at 3pm',
-    'Friday 10am'). The user must confirm first: the first call returns a summary to read back, and the
-    event is only created after the user says yes."""
+    """Add a calendar event. 'when' is the user's own words ('Friday 10am'). Needs a spoken yes: the first
+    call returns a summary to read out; it's created only after the yes."""
     start = dateparser.parse(when, settings={"PREFER_DATES_FROM": "future"})
     if not start:
         return {"error": f"I couldn't understand the time '{when}'. Ask for something like 'tomorrow at 3pm'."}
@@ -103,9 +102,8 @@ def _day_range(when: str):
 
 
 def find_events(query: str = "", when: str = "") -> dict:
-    """Find events on the user's Google Calendar by words of the title ('dentist') and/or a day
-    ('tomorrow', 'Friday', '20 November'). Both are optional: with neither, the next 10 events.
-    Results are numbered, so the user can say 'the second one'."""
+    """Find events by title words ('dentist') and/or a day ('Friday'); with neither, the next 10.
+    Results are numbered ('the second one')."""
     global LAST
     now = datetime.now().astimezone()
     if when.strip():
@@ -150,9 +148,8 @@ def _pick(match: str):
 
 
 def update_event(match: str, new_title: str = "", new_when: str = "", duration_minutes: int = 0) -> dict:
-    """Move or rename an event. match = title words or its number from the last list. Pass only what
-    changes: new_title, new_when in the user's words ('Friday at 4pm'), duration_minutes.
-    Needs the user's spoken yes: the first call returns a summary to read out."""
+    """Move or rename an event. match = title words or its number from the last list; pass only what
+    changes (new_when in the user's words). Needs a spoken yes: the first call returns a summary to read out."""
     ev, err = _pick(match)
     if err:
         return err

@@ -29,7 +29,8 @@ def when_text(ts: float, now: float | None = None) -> str:
     return f"{day} at {when:%H:%M}"
 
 def set_timer(minutes: float, label: str = "") -> dict:
-    """Start a countdown timer. minutes can be fractional (0.5 = 30 seconds). label is optional ('pasta')."""
+    """Start a countdown timer for a duration ('in ten minutes'); for a clock time or date use set_reminder.
+    minutes can be fractional (0.5 = 30 seconds). label is optional ('pasta')."""
     if not 0 < minutes <= 7 * 24 * 60:
         return {"error": "A timer must be between a few seconds and 7 days."}
     due = time.time() + minutes * 60
@@ -40,8 +41,8 @@ def set_timer(minutes: float, label: str = "") -> dict:
     return {"set": True, "id": cur.lastrowid, "rings": when_text(due), "label": label}
 
 def set_reminder(text: str, when: str) -> dict:
-    """Remind the user of something at a time. text = what to remind ('call the bank').
-    when = the user's own words for the time, e.g. 'in 2 hours', 'tomorrow at 9am', 'Monday at 18:00'."""
+    """Remind the user at a clock time or date (for a plain duration use set_timer). text = what to remind
+    ('call the bank'). when = the user's own words ('tomorrow at 9am', 'Monday at 18:00')."""
     due = _parse_when(when)
     if due is None:
         return {"error": f"I couldn't understand the time '{when}'. Ask for something like "

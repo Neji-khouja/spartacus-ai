@@ -7,7 +7,7 @@ import logging
 import functools
 import warnings
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from tools.legal import ask_legal
 import httpx
 from dotenv import load_dotenv
@@ -30,7 +30,7 @@ from tools.reminders import set_timer, set_reminder, list_reminders, update_remi
 from tools.pc import open_app, open_site, search_browser, media, current_time, system_status
 from tools.gcal import get_agenda, next_event, find_events, create_event, update_event, delete_event
 from tools.gmail import unread_summary, search_mail
-from tools.mailout import (find_file, draft_email, update_draft, show_draft, delete_draft, send_draft,
+from tools.mailout import (active_task, find_file,draft_email, update_draft, show_draft, delete_draft, send_draft,
                            get_send_status)
 from core import tool_groups
 from core.tool_groups import enable_tools
@@ -59,9 +59,7 @@ SYSTEM_TEMPLATE = (
     "Use get_news, get_weather and get_stock_quote for those topics; for news about Tunisia, "
     "call get_news with topic 'tunisia'. "
     "For any question about Tunisian law (codes, articles, rights, contracts, procedures), call "
-    "ask_legal, not web_search, and never answer legal questions from memory. Give the answer in "
-    "two or three spoken sentences, name the law and article it comes from, and say once that "
-    "this is general information, not legal advice. "
+    "ask_legal, not web_search, and never answer legal questions from memory. "
     "For anything else about recent or current events, sports results, prices, opening hours, "
     "people or facts that may have changed, ALWAYS call web_search; never answer from memory. "
     "web_search searches the web and returns a short summary plus the sources it used. Base your "
@@ -70,18 +68,10 @@ SYSTEM_TEMPLATE = (
     "final'. If it finds nothing, retry once with a broader query in French (lang='fr', e.g. "
     "'actualités Tunisie') before saying nothing was found. Never call web_search more than "
     "3 times for one question. "
-    "When the user says they like or dislike a general topic, call like_topic or dislike_topic. "
-    "When they like or dislike a specific story you just told them about (for example 'I liked the "
-    "one about Nvidia' or 'less of that'), call like_story or dislike_story with a few words "
-    "describing that story. "
     "Keep answers short and cite only sources returned by a tool. If a tool fails or "
     "returns nothing useful, say so instead of guessing. "
-    "Use set_timer for durations (“in ten minutes”) and set_reminder for clock times or dates. Pass the user’s own wording as when. "
     "Deleting or cancelling anything (todos, notes, reminders, events, drafts) and sending email need "
     "the user's spoken yes: the tool returns a summary first; read it out word for word and wait. "
-    "To change the email being written, use update_draft, not a new draft_email. "
-    "Use open_app and open_site only for things the user asks to open. If a tool returns an available list, read the names out and ask which one. "
-    "For “what time is it” or “what’s today’s date”, use current_time rather than guessing."
 )
 
 VOICE_RULES = (" You are speaking aloud: answer in at most three short sentences of plain "
@@ -208,6 +198,7 @@ def _groq_create(**kwargs):
 
 RETRY_GEMINI_AFTER = 5 * 60   # seconds to stay on the fallback before trying Gemini again
 MAX_TOOL_ROUNDS = 6
+HISTORY_TURNS = CONFIG.get("history_turns", 6)   # past exchanges the model sees (config.yaml)
 
 _JSON_TYPES = {str: "string", int: "integer", float: "number", bool: "boolean", list: "array", dict: "object"}
 
@@ -277,6 +268,24 @@ class Chat:
         tool_groups.start_request()
         self.turn_groups = tool_groups.groups_for(text)      # what this request itself points to
         self.groups = self.turn_groups.union(*self.recent_groups)
+        if active_task():
+            self.groups.add("email")                         # an unsent email keeps its tools
+        # only the last few exchanges, as text: older turns and every earlier tool result are
+        # dropped, so a long conversation doesn't resend everything it has done so far
+        self.history = self.history[-HISTORY_TURNS:] if HISTORY_TURNS > 0 else []
+        self.gemini = self._new_gemini_chat()
+
+    def _system(self) -> str:
+        """The system prompt, plus the task in progress. That's kept in code, not in the history,
+        so it isn't lost when the exchange that started it is dropped."""
+        task = active_task()
+        now = datetime.now().strftime("It is %A %d %B %Y, %H:%M.")      # so "what time is it" needs no tool
+        return f"{self.system} {now} {task}".strip()
+
+    def reset(self):
+        """Forget the conversation: a new wake-word conversation starts fresh.
+        An email being written is kept (it's a real Gmail draft)."""
+        self.history, self.recent_groups = [], []
 
     def _tool_names(self) -> list:
         groups = self.groups | tool_groups.requested()
@@ -297,7 +306,7 @@ class Chat:
 
     def _gemini_config(self, tools: bool = True):
         return types.GenerateContentConfig(
-            system_instruction=self.system,
+            system_instruction=self._system(),
             tools=[self.tools_by_name[n] for n in self._tool_names()] if tools else [],
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
@@ -656,7 +665,7 @@ class Chat:
         if reply:
             yield reply
     def _ask_groq(self, text: str) -> str:
-        messages = [{"role": "system", "content": self.system}]
+        messages = [{"role": "system", "content": self._system()}]
         for user, reply in self.history:
             messages += [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
         messages.append({"role": "user", "content": text})

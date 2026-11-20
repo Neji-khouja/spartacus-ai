@@ -233,6 +233,15 @@ def _summary(d: dict) -> str:
             + (f", attaching {', '.join(d['files'])}" if d["files"] else ""))
 
 
+def active_task() -> str:
+    """One line about the email being written, added to the model's instructions: the turn that
+    started it may be older than the history the model still sees."""
+    if not _CURRENT:
+        return ""
+    return (f"An email is being written and hasn't been sent: {_summary(_CURRENT)}. "
+            f"Use update_draft, show_draft or send_draft for it.")
+
+
 def _ready(d: dict) -> dict:
     """Remember d as the current draft and ask to send it: the "send it?" question that follows
     is the confirmation, so a yes right after it sends (without this, send_draft asked again)."""
@@ -251,9 +260,8 @@ def _names(attachments: str) -> list:
 
 
 def draft_email(to: str, subject: str, body: str, attachments: str = "") -> dict:
-    """Start a new email draft (nothing is sent yet). 'to' is a person's name or an address; 'attachments' is
-    comma-separated file names from this computer. To change the email afterwards use update_draft, not
-    this. Read the summary to the user; only after they say yes call send_draft."""
+    """Start an email draft; nothing is sent. 'to' is a name or address, 'attachments' comma-separated file
+    names. To change it later use update_draft. Read the summary out; send_draft only after a yes."""
     addr, err = resolve(to)
     if err:
         return err
@@ -272,9 +280,8 @@ def draft_email(to: str, subject: str, body: str, attachments: str = "") -> dict
 
 
 def update_draft(to: str = "", subject: str = "", body: str = "", attachments: str = "") -> dict:
-    """Change the email being written: pass only what changes. 'to' a new name or address, 'subject' and
-    'body' the new text, 'attachments' the full new comma-separated list of files (or 'none' to remove
-    them all). Edits the same draft, so no duplicates pile up in Gmail."""
+    """Edit the email being written; pass only what changes. 'attachments' is the full new list of file
+    names, or 'none' to remove all."""
     if not _CURRENT:
         return {"error": "There is no email being written. Use draft_email to start one."}
     d = dict(_CURRENT)

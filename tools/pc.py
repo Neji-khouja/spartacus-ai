@@ -36,8 +36,8 @@ def _launch(target: str):
         raise OSError("opening apps is only supported on Windows")
 
 def open_app(name: str) -> dict:
-    """Open an app on the computer by name ('notepad', 'calculator', 'spotify'). Only apps set up
-    by the user work; if the name isn't known, the result lists what is available."""
+    """Open an app by name ('notepad', 'spotify'), only when the user asks. Only apps set up by the user
+    work; if the name isn't known, read the listed names out and ask which one."""
     apps = _table(DEFAULT_APPS, "apps")
     key = _pick(name, apps)
     if not key:
@@ -52,8 +52,8 @@ _ADDRESS = re.compile(r"^(https?://)?([a-z0-9-]+\.)+[a-z]{2,}(/\S*)?$", re.I)
 
 
 def open_site(name: str) -> dict:
-    """Open a website in the browser: a name set up by the user ('youtube', 'github') or a web address
-    ('wikipedia.org', 'github.com/NejiKhouja'). Only http and https addresses are opened."""
+    """Open a website, only when the user asks: a saved name ('youtube') or a web address ('wikipedia.org').
+    Only http and https addresses are opened; if the name isn't known, read the listed names out and ask."""
     sites = _table(DEFAULT_SITES, "sites")
     key = _pick(name, sites)
     address = name.strip().replace(" dot ", ".").replace(" ", "")
