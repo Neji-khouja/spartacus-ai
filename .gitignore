@@ -4,3 +4,6 @@ credentials.json
 __pycache__/
 *.pyc
 data/
+logs/
+rates_cache.json
+spartacus.bat

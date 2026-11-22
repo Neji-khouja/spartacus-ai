@@ -14,6 +14,7 @@ from core.config import CONFIG
 from tools import reminders
 from core import google, confirm
 from voice import meter
+from ui import orb_signal
 
 # "briefing" / "brief me", but not "brief me about the stock market": that's a question for the chat
 BRIEFING_REQUEST = re.compile(r"\b(briefing|brief me)\b(?!\s+(about|on)\b)", re.I)
@@ -38,7 +39,11 @@ FILLERS = {"web_search": ["Let me look that up.", "Searching now.", "One moment,
                          "I'll look that up in the legal documents. It takes a moment."],
                          "get_agenda": ["Checking your calendar."],
             "unread_summary": ["Checking your inbox."],
-            "search_mail": ["Searching your mail."],}
+            "search_mail": ["Searching your mail."],
+            "convert_currency": ["Checking the rate."],
+            "fetch__fetch": ["Let me read that page."],
+            "windows__Snapshot": ["Looking at the screen."],
+            "windows__App": ["Opening it."],}
 STILL_WORKING = ["Still looking.", "Still on it.", "Almost there."]
 STATUS_GAP = 12                # seconds between two status lines, so it doesn't chatter
 MIN_WAIT_TO_SAY = 5            # a rate-limit wait shorter than this isn't worth announcing
@@ -66,6 +71,7 @@ def split_first(sentence, max_len=FIRST_PIECE_CHARS):
     return parts
 
 def show_sentence(sentence):
+    orb_signal.send("speaking")
     with meter.OUTPUT_LOCK:
         print(
             "spartacus:",
@@ -179,6 +185,7 @@ def conversation(chat, greeter, since_last: float):
     try:
         _conversation(chat, greeter, since_last)
     finally:
+        orb_signal.send("idle")
         chat.reset()                        # the next wake word starts a fresh conversation
         with alert_lock:
             busy.clear()
@@ -195,6 +202,7 @@ def _conversation(chat, greeter, since_last: float):
     noise, voice = wait_for_wakeword()
     print(flush=True)
     busy.set()
+    orb_signal.send("listening")
     greeter.greet()
     threshold = speech_threshold(noise, voice)
     print(f"listening... (pause or press Enter to send)  [background noise {noise:.3f}, "
@@ -202,8 +210,11 @@ def _conversation(chat, greeter, since_last: float):
     follow_up = False
     failures = 0                            # transcriptions in a row that failed or came back empty
     while True:
+        orb_signal.send("listening")
         audio = record(threshold=threshold, start_timeout=FOLLOW_UP_SECONDS if follow_up else None)
         t1 = time.time()                    # record time isn't counted: that's you talking
+        if audio is not None:
+            orb_signal.send("thinking")     # until the first sentence of the answer starts playing
         if audio is None:
             print("(going back to waiting for the wake word)" if follow_up else "didn't hear anything")
             return

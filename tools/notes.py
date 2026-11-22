@@ -5,12 +5,14 @@ import time
 from datetime import datetime
 
 from core import memory, confirm
-
+import numpy as np
 
 def _conn():
     c = sqlite3.connect(memory.DB)
     c.execute("CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, "
               "kind TEXT, list TEXT, text TEXT, done INTEGER DEFAULT 0)")
+    if "emb" not in {r[1] for r in c.execute("PRAGMA table_info(notes)")}:
+        c.execute("ALTER TABLE notes ADD COLUMN emb BLOB")
     return c
 
 def _words(s: str) -> set:
@@ -102,17 +104,40 @@ def _notes():
     c = _conn()
     return c, c.execute("SELECT id, text FROM notes WHERE kind='note' ORDER BY ts DESC").fetchall()
 
+MIN_SIMILARITY = 0.40
 
-def search_notes(query: str) -> list[dict]:
-    """Find the user's notes containing these words ('meeting', 'wifi password'), newest first."""
-    c, rows = _notes()
-    found = _find(rows, query)
-    out = {r[0] for r in found}
-    dated = c.execute("SELECT id, ts, text FROM notes WHERE kind='note' ORDER BY ts DESC").fetchall()
-    c.close()
-    return [{"date": datetime.fromtimestamp(ts).strftime("%a %d %b"), "note": t}
-            for i, ts, t in dated if i in out][:10]
-
+def search_notes(query: str, count: int = 5) -> dict:
+    """Search the user's saved notes and to-do lists by meaning, not exact words ('what did I write about
+    the internship?', 'anything about the car?'). Most relevant first."""
+    count = max(1, min(int(count), 8))
+    c = _conn()
+    rows = c.execute("SELECT id, ts, kind, list, text, done, emb FROM notes").fetchall()
+    if not rows:
+        c.close()
+        return {"results": [], "note": "There are no saved notes yet."}
+    try:
+        from core import embeddings
+        missing = [r for r in rows if r[6] is None]
+        if missing:                                    # embed only what's new since the last search
+            for r, v in zip(missing, embeddings.embed([r[4] for r in missing])):
+                c.execute("UPDATE notes SET emb=? WHERE id=?", (v.tobytes(), r[0]))
+            c.commit()
+            rows = c.execute("SELECT id, ts, kind, list, text, done, emb FROM notes").fetchall()
+        sims = np.stack([np.frombuffer(r[6], dtype=np.float32) for r in rows]) @ embeddings.embed(query)[0]
+        hits = [rows[i] for i in np.argsort(-sims)[:count] if sims[i] >= MIN_SIMILARITY]
+    except Exception:                                  # model unavailable: fall back to word matching
+        found = {r[0] for r in _find([(r[0], r[4]) for r in rows], query)}
+        hits = [r for r in rows if r[0] in found][:count]
+    finally:
+        c.close()
+    out = []
+    for _id, ts, kind, lst, text, done, _emb in hits:
+        item = {"type": "note" if kind == "note" else f"{lst} item", "text": text,
+                "saved": datetime.fromtimestamp(ts).strftime("%a %d %b")}
+        if kind != "note":
+            item["done"] = bool(done)
+        out.append(item)
+    return {"results": out} if out else {"results": [], "note": "Nothing in your notes matches that."}
 
 def update_note(match: str, new_text: str) -> dict:
     """Replace the text of a note. match = a few words of the note to change."""
@@ -123,7 +148,7 @@ def update_note(match: str, new_text: str) -> dict:
         if not found:
             return {"error": f"No note matches '{match}'."}
         return {"error": "More than one note matches: ask the user which one.", "candidates": [r[1] for r in found]}
-    c.execute("UPDATE notes SET text=?, ts=? WHERE id=?", (new_text.strip(), time.time(), found[0][0]))
+    c.execute("UPDATE notes SET text=?, ts=?, emb=NULL WHERE id=?", (new_text.strip(), time.time(), found[0][0]))
     c.commit(); c.close()
     return {"was": found[0][1], "now": new_text.strip()}
 

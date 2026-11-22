@@ -1,10 +1,5 @@
-# Gemini model used everywhere in the project.
-# gemini-3.1-flash-lite: 500 requests/day on the free tier.
-# gemini-3.8-flash is smarter but only allows 20 requests/day.
 model: gemini-3.1-flash-lite
-# Used automatically when Gemini is overloaded (503/504) or out of quota (429). Runs on Groq.
 fallback_model: openai/gpt-oss-120b
-# Wake word: a built-in openwakeword name (hey_jarvis) or a path to your own .onnx model.
 wake_model: models/hey_spartacus.onnx
 wake_phrase: hey spartacus
 apps:
@@ -15,12 +10,11 @@ sites:
   #i want to try epi mcp
   moodle: "https://your-epi-moodle-url"
   linkedin: "https://www.linkedin.com"
-
+site_searches:
+  moodle: "https://your-moodle/search/index.php?q={q}"
 wake_threshold: 0.5
-# how many past exchanges (what you said + the reply) the model sees. Older ones, and the raw
-# results of tools from earlier turns, are dropped. Everything is forgotten when a conversation ends.
 history_turns: 6
-search_model: gemini-3.1-flash-lite    # gemini-2.5-* is closed to new users (404)
+search_model: gemini-3.1-flash-lite    
 search_provider: gemini
 name: Neji          
 city: Sousse
@@ -31,6 +25,20 @@ preferences:
   half_life_days: 30
   explore_ratio: 0.2
 
-# folders find_file and draft_email may take attachments from (searched 4 levels deep)
 attach_dirs:
   ["C:/Users/deadx/OneDrive/Documents", "C:/Users/deadx/OneDrive/Desktop", "C:/Users/deadx/Downloads"]
+# need to check the rest of the tools
+mcp_servers:
+  #there is a lot more tools worth investigating 
+  windows:
+    command: uvx
+    args: ["windows-mcp", "serve"]
+    allow: [Snapshot, App, Click, Type, Scroll, Shortcut, Wait, WaitFor]
+    session_confirm: [App, Click, Type, Scroll, Shortcut]
+    session_seconds: 120
+    max_chars: 8000
+  fetch:
+    command: uvx
+    args: ["mcp-server-fetch"]
+    allow: [fetch]          # only these tools are exposed
+    confirm: []             # tools here also need your spoken yes

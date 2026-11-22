@@ -1,0 +1,28 @@
+{"say": "I'm going to call my dentist after lunch", "tool": "none"}
+{"say": "I should probably study tonight", "tool": "none"}
+{"say": "tomorrow I'll visit my grandmother", "tool": "none"}
+{"say": "this weekend I want to cook couscous for everyone", "tool": "none"}
+{"say": "save this idea: build a little weather widget", "tool": "add_note"}
+{"say": "put eggs on my grocery list", "tool": "add_todo"}
+{"say": "jot down that the meeting moved to Monday", "tool": "add_note"}
+{"say": "remind me to water the plants in three hours", "tool": "set_reminder"}
+{"say": "remind me in an hour to call Sami", "tool": "set_reminder"}
+{"say": "remind me in 30 minutes to move the laundry", "tool": "set_reminder"}
+{"say": "start a countdown of twenty minutes", "tool": "set_timer"}
+{"say": "set a timer for the eggs, eight minutes", "tool": "set_timer"}
+{"say": "send Sami a message that I'm running late", "tool": "draft_email"}
+{"say": "write an email to my professor asking for an extension", "tool": "draft_email"}
+{"say": "tell Karim by email that the files are ready", "tool": "draft_email"}
+{"say": "what's Sami's email address", "tool": "find_contact"}
+{"say": "look up cheap flights to Paris on screen", "tool": "search_browser"}
+{"say": "open a search for good pizza dough recipes", "tool": "search_browser"}
+{"say": "google the nearest pharmacy for me", "tool": "search_browser"}
+{"say": "who is the current president of France", "tool": "web_search"}
+{"say": "what was the score of the Real Madrid game", "tool": "web_search"}
+{"say": "who is the CEO of Nvidia right now", "tool": "web_search"}
+{"say": "who painted the Mona Lisa", "tool": "none"}
+{"say": "what is photosynthesis", "tool": "none"}
+{"say": "when did the Second World War end", "tool": "none"}
+{"say": "who discovered penicillin", "tool": "none"}
+{"say": "what does the word ephemeral mean", "tool": "none"}
+{"say": "what is the capital of Italy", "tool": "none"}

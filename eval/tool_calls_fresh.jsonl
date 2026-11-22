@@ -1,0 +1,24 @@
+{"say": "I need to renew my passport soon", "tool": "none"}
+{"say": "later on I'm planning to clean the garage", "tool": "none"}
+{"say": "next week I'll start learning guitar", "tool": "none"}
+{"say": "I have to pay the electricity bill", "tool": "none"}
+{"say": "add call the plumber to my to-do list", "tool": "add_todo"}
+{"say": "make a note that the router password changed", "tool": "add_note"}
+{"say": "remind me to renew my passport next Monday", "tool": "set_reminder"}
+{"say": "remind me in ten minutes to turn off the stove", "tool": "set_reminder"}
+{"say": "remind me at six to pick up the kids", "tool": "set_reminder"}
+{"say": "ten minute timer please", "tool": "set_timer"}
+{"say": "count down five minutes", "tool": "set_timer"}
+{"say": "email my landlord that the heating is broken", "tool": "draft_email"}
+{"say": "drop Yasmine a line to say thanks for dinner", "tool": "draft_email"}
+{"say": "compose a message to the HR department about my leave", "tool": "draft_email"}
+{"say": "show me images of the Sahara", "tool": "search_browser"}
+{"say": "search for second hand laptops", "tool": "search_browser"}
+{"say": "look up train times to Tunis on the screen", "tool": "search_browser"}
+{"say": "who won the Ballon d'Or this year", "tool": "web_search"}
+{"say": "how much does a flight to Rome cost right now", "tool": "web_search"}
+{"say": "who wrote Hamlet", "tool": "none"}
+{"say": "how many legs does a spider have", "tool": "none"}
+{"say": "what is the boiling point of water", "tool": "none"}
+{"say": "what is the longest river in Africa", "tool": "none"}
+{"say": "define the word serendipity", "tool": "none"}

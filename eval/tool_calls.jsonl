@@ -1,0 +1,51 @@
+{"say": "remind me to call my mother tomorrow at nine", "tool": "set_reminder"}
+{"say": "remind me in two hours to take out the trash", "tool": "set_reminder"}
+{"say": "set a timer for ten minutes", "tool": "set_timer"}
+{"say": "start a five minute timer for the tea", "tool": "set_timer"}
+{"say": "what reminders do I have", "tool": "list_reminders"}
+{"say": "cancel the reminder about my mother", "tool": "cancel_reminder"}
+{"say": "add milk to my to-do list", "tool": "add_todo"}
+{"say": "add bread to my shopping list", "tool": "add_todo"}
+{"say": "what's on my to-do list", "tool": "list_todos"}
+{"say": "I finished buying milk", "tool": "complete_todo"}
+{"say": "remove milk from my list", "tool": "remove_todo"}
+{"say": "take a note: idea for a voice journal", "tool": "add_note"}
+{"say": "write this down, the wifi password is blue sky", "tool": "add_note"}
+{"say": "read me my last notes", "tool": "read_notes"}
+{"say": "what did I write about the internship", "tool": "search_notes"}
+{"say": "do I have any note about the car", "tool": "search_notes"}
+{"say": "I will be there tomorrow to finish my report", "tool": "none"}
+{"say": "I think I'll go to the gym later", "tool": "none"}
+{"say": "open notepad", "tool": "open_app"}
+{"say": "open youtube", "tool": "open_site"}
+{"say": "google best pasta recipes and show me", "tool": "search_browser"}
+{"say": "turn the volume up", "tool": "media"}
+{"say": "pause the music", "tool": "media"}
+{"say": "what time is it", "tool": "current_time"}
+{"say": "what's today's date", "tool": "current_time"}
+{"say": "how's my battery", "tool": "system_status"}
+{"say": "what time is it in Montreal", "tool": "time_in"}
+{"say": "what do I have tomorrow", "tool": "get_agenda"}
+{"say": "what's on my calendar this week", "tool": "get_agenda"}
+{"say": "what's my next meeting", "tool": "next_event"}
+{"say": "create an event lunch with Sam tomorrow at one", "tool": "create_event"}
+{"say": "any new emails", "tool": "unread_summary"}
+{"say": "search my mail for internship", "tool": "search_mail"}
+{"say": "what's the email address of Ahmed", "tool": "find_contact"}
+{"say": "add the first sender to my contacts", "tool": "add_sender_to_contacts"}
+{"say": "find my CV file", "tool": "find_file"}
+{"say": "email Ahmed that I'll be late", "tool": "draft_email"}
+{"say": "how much is 50 euros in dinars", "tool": "convert_currency"}
+{"say": "how many miles is 10 kilometers", "tool": "convert_units"}
+{"say": "350 fahrenheit in celsius", "tool": "convert_units"}
+{"say": "what's 18 percent of 240", "tool": "calculate"}
+{"say": "what is 17 times 23", "tool": "calculate"}
+{"say": "what is the latest news in technology", "tool": "get_news"}
+{"say": "I like AI news", "tool": "like_topic"}
+{"say": "I don't want to hear about football", "tool": "dislike_topic"}
+{"say": "who won the match last night", "tool": "web_search"}
+{"say": "what's the current price of bitcoin", "tool": "web_search"}
+{"say": "what does Tunisian law say about a probation period", "tool": "ask_legal"}
+{"say": "tell me a joke", "tool": "none"}
+{"say": "who wrote Les Miserables", "tool": "none"}
+{"say": "explain what an embedding is", "tool": "none"}

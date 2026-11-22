@@ -72,3 +72,15 @@ def gate(key: str, summary: str):
                 "the user has answered."
             )
         }
+
+_grants: dict = {}               
+
+def gate_session(key: str, summary: str, seconds: float = 120):
+    """Like gate, but one spoken yes covers every call under this key for `seconds`
+    (for multi-step jobs such as operating Windows). After that a new yes is needed."""
+    if time.time() - _grants.get(key, 0) < seconds:
+        return None
+    held = gate(key, summary)
+    if held is None:
+        _grants[key] = time.time()
+    return held
