@@ -41,7 +41,16 @@ GROUPS = {
                 ["get_weather"]),
     "stocks": (r"stocks?\b|shares?\b|share price|nasdaq|ticker|market|invest|\bnvda\b|\baapl\b|\bmsft\b|"
                r"\btesla\b|\bnvidia\b|how much is .* (worth|trading)",
-               ["get_stock_quote"]),
+                ["get_stock_quote"]),
+    # the MCP servers' tools (config.yaml): long descriptions, so only when asked for
+    "computer": (r"\bclick|\btype\b|\bscroll|\bscreen\b|\bwindows?\b|\bpress\b|shortcut|\bmouse\b|keyboard|"
+                 r"\bdesktop\b|\bapps?\b|\bclose\b|minimi[sz]e|maximi[sz]e|switch to|"
+                 r"on my (computer|pc|laptop)|what do you see|look at (my|the)",
+                 ["windows__App", "windows__Snapshot", "windows__Click", "windows__Type", "windows__Scroll",
+                  "windows__Shortcut", "windows__Wait", "windows__WaitFor"]),
+    "web": (r"https?:|www\.|\b[\w-]+\.(com|org|net|io|tn|fr|gov|edu|ai|dev|co|me|info)\b|\burl\b|\blinks?\b|"
+            r"web ?(page|site)|\bpage\b|\bsite\b",
+            ["fetch__fetch"]),
 }
 
 _requested: set = set()      # groups the model asked for with enable_tools during the current request
@@ -49,7 +58,8 @@ _requested: set = set()      # groups the model asked for with enable_tools duri
 
 def enable_tools(group: str) -> dict:
     """Make more tools available for this request, when none of your current tools can do what the
-    user asks. group is one of: news, legal, email, calendar, notes, reminders, pc, weather, stocks."""
+    user asks. group is one of: news, legal, email, calendar, notes, reminders, pc, weather, stocks,
+    computer (see, click and type on the screen), web (read a web page)."""
     g = group.lower().strip()
     if g not in GROUPS:
         return {"error": f"Unknown group '{group}'.", "groups": sorted(GROUPS)}

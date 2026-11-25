@@ -87,9 +87,10 @@ def get_news(topic: str, hours_back: int = 36) -> list[dict]:
     return [{"title": i["title"], "summary": re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", i["summary"] or "")).strip()[:250],
              "link": i["link"], "source": i["source"]} for i in pick_news(topic, hours_back)]
 
-def pick_news(topic: str, hours_back: int = 36) -> list[dict]:
+def pick_news(topic: str, hours_back: int = 36, n: int = 8, log: bool = True) -> list[dict]:
     """get_news with the ranker's notes kept: each story also has score, explore (an exploration
-    pick, outside your usual interests) and why (the like it's closest to). Used by the briefing."""
+    pick, outside your usual interests) and why (the like it's closest to). Used by the briefing,
+    which asks for more stories than it reads (n) and logs the ones it did read itself (log=False)."""
     items = fetch_candidates(topic, hours_back)
     mode = (CONFIG.get("preferences") or {}).get("mode", "embeddings")   # embeddings | keyword | recency
     picked = None
@@ -102,7 +103,7 @@ def pick_news(topic: str, hours_back: int = 36) -> list[dict]:
                 fresh = [k for k in range(len(items)) if float((embs[k] @ recent.T).max()) < ranker.DUP_SIM]
                 if fresh:
                     items, embs = [items[k] for k in fresh], embs[fresh]
-            picked = ranker.rank_items(items, embs, n=8)
+            picked = ranker.rank_items(items, embs, n=n)
         except Exception as e:
             print(f"  [news] embedding ranking failed ({type(e).__name__}: {e}), using keyword scores", flush=True)
             mode = "keyword"
@@ -111,10 +112,11 @@ def pick_news(topic: str, hours_back: int = 36) -> list[dict]:
             scored = [(score(i["title"] + " " + i["summary"]), i) for i in items]
             scored.sort(key=lambda p: p[0], reverse=True)           # stable: ties keep the feed mix
             items = [i for s, i in scored if s > -3]
-        picked = [{**i, "score": 0.0, "explore": False, "why": ""} for i in items[:8]]
+        picked = [{**i, "score": 0.0, "explore": False, "why": ""} for i in items[:n]]
     try:
         memory.get_embeddings(picked)          # make sure shown stories are stored, so like_story can find them
-        memory.log_shown(topic.lower(), picked, mode)
+        if log:
+            memory.log_shown(topic.lower(), picked, mode)
     except Exception as e:
         print(f"  [news] could not log shown stories: {e}", flush=True)
     return picked

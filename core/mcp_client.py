@@ -16,7 +16,7 @@ _PY = {"string": str, "integer": int, "boolean": bool}      # numbers, lists, ob
 
 _loop = None
 _sessions: dict = {}                                       # server name -> ClientSession
-_stack = AsyncExitStack()
+_stacks: list = []                                         # keeps the connected servers open
 
 
 def _start_loop():
@@ -29,14 +29,21 @@ def _start_loop():
 def _run(coro, timeout):
     return asyncio.run_coroutine_threadsafe(coro, _start_loop()).result(timeout)
 
-async def _connect(name: str, cfg: dict):
+async def _connect(name: str, cfg: dict, timeout: float = 60):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
     cmd = shutil.which(cfg["command"]) or cfg["command"]    # on Windows 'npx' is really npx.cmd
     params = StdioServerParameters(command=cmd, args=[str(a) for a in cfg.get("args", [])], env=cfg.get("env"))
-    read, write = await _stack.enter_async_context(stdio_client(params))
-    session = await _stack.enter_async_context(ClientSession(read, write))
-    await session.initialize()
+    stack = AsyncExitStack()
+    try:
+        async with asyncio.timeout(timeout):
+            read, write = await stack.enter_async_context(stdio_client(params))
+            session = await stack.enter_async_context(ClientSession(read, write))
+            await session.initialize()
+    except BaseException:
+        await stack.aclose()             # otherwise a server that was too slow keeps running, unused
+        raise
+    _stacks.append(stack)
     _sessions[name] = session
     return session
 
@@ -123,7 +130,7 @@ def load_tools() -> list:
             print(f"[mcp] {name}: nothing in 'allow', so no tools exposed")
             continue
         try:
-            session = _run(_connect(name, cfg), 60)
+            session = _run(_connect(name, cfg), 90)          # _connect gives up by itself after 60s
             offered = _run(_list(session), 30)
         except Exception as e:
             print(f"[mcp] {name}: couldn't start ({type(e).__name__}: {e}), skipping")
@@ -141,7 +148,7 @@ def _list_all():
     """python -m core.mcp_client : print every tool of every configured server, to choose what to allow."""
     for name, cfg in (CONFIG.get("mcp_servers") or {}).items():
         try:
-            session = _run(_connect(name, cfg), 60)
+            session = _run(_connect(name, cfg), 90)
             print(f"\n{name}:")
             for t in _run(_list(session), 30):
                 print(f"  {t.name}: {(t.description or '').strip().splitlines()[0][:90] if t.description else ''}")

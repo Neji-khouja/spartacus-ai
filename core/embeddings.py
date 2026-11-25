@@ -15,16 +15,16 @@ def _load():
     with _lock:
         if _model is None:
             from sentence_transformers import SentenceTransformer
-            _model = SentenceTransformer(MODEL_NAME)      # first run downloads the model
+            _model = SentenceTransformer(MODEL_NAME, device="cpu")   # the GPU is kept for the voice
     return _model
 
 
 def warm_up():
-    """Start loading the model in the background so the first answer doesn't wait for it.
-    The library is imported here, on the calling thread: importing it in the background while the
-    main thread imports openwakeword (both pull in sklearn) breaks with a circular-import error."""
-    import sentence_transformers  # noqa: F401
-    threading.Thread(target=_load, daemon=True).start()
+    """Start loading the model in the background (about 750 MB), as soon as a request looks like it will
+    need it. Not at startup: importing it while the main thread imports openwakeword (both pull in
+    sklearn) breaks with a circular-import error, and most conversations never use it."""
+    if _model is None:
+        threading.Thread(target=_load, daemon=True).start()
 
 
 def embed(texts) -> np.ndarray:

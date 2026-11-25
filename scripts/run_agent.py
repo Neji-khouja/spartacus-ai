@@ -18,7 +18,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # the live microphone meter redraws itself many times a second: it is useless in a file
 METER = re.compile(r"\[mic\]\s*[-|]+\s*[\d.]+\s*\(speech > [\d.]+\)\s*"
-                   r"(?:voice\s+\d+%\s+waiting for speech|wake\s+[\d.]+/[\d.]+\s+boost\s+x[\d.]+)?\s*")
+                   r"(?:voice\s+\d+%\s+(?:waiting for speech|speaking)|wake\s+[\d.]+/[\d.]+\s+boost\s+x[\d.]+)?\s*")
 
 def clean_segment(seg: str) -> str:
     seg = METER.sub("", seg).strip()

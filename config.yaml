@@ -1,7 +1,12 @@
 model: gemini-3.1-flash-lite
 fallback_model: openai/gpt-oss-120b
-wake_model: models/hey_spartacus.onnx
+primary: groq               # which answers first: groq (fallback_model, faster) or gemini (model); the other is the backup
+wake_model: models/hey_spartacus_v2.onnx
 wake_phrase: hey spartacus
+wake_threshold: 0.5
+wake_verifier: models/hey_spartacus_v2_verifier.pkl
+wake_verifier_threshold: 0.3
+interrupt_threshold: 0.15   # saying the wake word while it talks stops it: raise it if it stops by itself
 apps:
   spotify: "spotify:"
   chrome: "chrome"
@@ -12,8 +17,9 @@ sites:
   linkedin: "https://www.linkedin.com"
 site_searches:
   moodle: "https://your-moodle/search/index.php?q={q}"
-wake_threshold: 0.5
+
 history_turns: 6
+silence_seconds: 0.8        # a pause this long means you've finished talking: raise it if you get cut off
 search_model: gemini-3.1-flash-lite    
 search_provider: gemini
 name: Neji          

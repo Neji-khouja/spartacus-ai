@@ -14,11 +14,12 @@ from dotenv import load_dotenv
 from google.genai import errors
 from core.gemini_client import client, types
 from tools.utils import convert_currency, convert_units, calculate, time_in
-from groq import Groq, RateLimitError
+from groq import Groq, RateLimitError, APIError as GroqError, BadRequestError
 from concurrent.futures import ThreadPoolExecutor
 from core.mcp_client import load_tools as load_mcp_tools
 
 from core.config import CONFIG, MODEL, FALLBACK_MODEL
+from core.net import groq_http
 from tools.news import get_news
 from tools.weather import get_weather
 from tools.stocks import get_stock_quote
@@ -47,8 +48,7 @@ warnings.filterwarnings("ignore")
 # streamed chunks that are tool calls make the SDK log "non-text parts in the response": harmless
 logging.getLogger("google_genai.types").setLevel(logging.ERROR)
 load_dotenv()
-from core.embeddings import warm_up
-warm_up()
+from core import embeddings
 
 SYSTEM_TEMPLATE = (
     "You are Spartacus, a concise personal assistant to {name}. Today's date is {date}. "
@@ -181,7 +181,8 @@ TOOLS = [show_tool(t) for t in [get_news, get_weather, get_stock_quote, web_sear
 
 GROQ_KEY_NAMES = [n for n in ["GROQ_API_KEY"] + [f"GROQ_API_KEY_{i}" for i in range(2, 10)]
                   if os.environ.get(n)]
-groq_clients = [Groq(api_key=os.environ[n], max_retries=0) for n in GROQ_KEY_NAMES]
+groq_clients = [Groq(api_key=os.environ[n], max_retries=0, timeout=15, http_client=groq_http)
+                for n in GROQ_KEY_NAMES]
 _groq_key = 0                 # index of the key currently in use
 
 def _which_limit(e: RateLimitError) -> str:
@@ -190,10 +191,14 @@ def _which_limit(e: RateLimitError) -> str:
     return f"{m.group(1)}: {m.group(2)}" if m else "rate limit"
 
 MAX_GROQ_WAIT = 30            # seconds worth waiting for a per-minute limit to clear
+GROQ_FIRST = CONFIG.get("primary", "groq") == "groq" and bool(groq_clients)   # which model answers first
+# gpt-oss thinks before it answers: "low" is about twice as fast for short spoken replies
+GROQ_OPTIONS = {"reasoning_effort": "low"} if "gpt-oss" in FALLBACK_MODEL else {}
 
-def _groq_create(**kwargs):
+def _groq_create(wait: bool = True, **kwargs):
     """chat.completions.create on the current Groq key, moving to the next key when one hits its limit.
-    If every key is limited but one clears within MAX_GROQ_WAIT (a per-minute limit), wait for it."""
+    If every key is limited but one clears within MAX_GROQ_WAIT (a per-minute limit), wait for it,
+    unless wait is False (Gemini can answer instead)."""
     global _groq_key
     for round_ in range(2):
         waits = {}                # key index -> seconds until Groq accepts it again
@@ -209,7 +214,8 @@ def _groq_create(**kwargs):
                           f"using {GROQ_KEY_NAMES[nxt]}", flush=True)
                     _groq_key = nxt
         _groq_key = min(waits, key=waits.get)
-        if round_ == 0 and waits[_groq_key] <= MAX_GROQ_WAIT:
+        last_error.free_in = waits[_groq_key]
+        if wait and round_ == 0 and waits[_groq_key] <= MAX_GROQ_WAIT:
             print(f"  [wait] every Groq key is at a limit, {GROQ_KEY_NAMES[_groq_key]} "
                   f"frees up in {waits[_groq_key]:.0f}s", flush=True)
             _status("wait", waits[_groq_key])
@@ -285,6 +291,7 @@ class Chat:
         self.history = []             # (user, reply) text pairs, shared by both models
         self.on_fallback = False
         self.retry_gemini_at = 0.0
+        self.retry_groq_at = 0.0
         self.last_model = MODEL
         self.gemini = self._new_gemini_chat()
 
@@ -292,6 +299,8 @@ class Chat:
     def _start_request(self, text: str):
         tool_groups.start_request()
         self.turn_groups = tool_groups.groups_for(text)      # what this request itself points to
+        if "news" in self.turn_groups or ("notes" in self.turn_groups and re.search(r"search|find|about", text, re.I)):
+            embeddings.warm_up()                             # news ranking and note search need it
         self.groups = self.turn_groups.union(*self.recent_groups)
         if active_task():
             self.groups.add("email")                         # an unsent email keeps its tools
@@ -526,6 +535,7 @@ class Chat:
                     "response": {"error": f"Invalid tool arguments: {exc}"},
                 }
 
+        self._groq_tools_ran = True
         executed = self._execute_tool_batch(valid_calls)
 
         for index, result in zip(valid_indices, executed):
@@ -556,6 +566,30 @@ class Chat:
         self.gemini = self._new_gemini_chat()
         return True
 
+    def _groq_first(self, text):
+        """Groq's reply, or None when Gemini should answer instead: Groq is at its limit, unreachable or
+        sent nothing. Once a tool has run the request stays with Groq, so nothing is done twice."""
+        if not GROQ_FIRST or time.time() < self.retry_groq_at:
+            return None
+        try:
+            reply = self._ask_groq(text, backup=True)
+        except GroqError as e:
+            if self._groq_tools_ran:
+                raise
+            if not isinstance(e, BadRequestError):           # a malformed tool call is only about this request
+                pause = min(getattr(e, "free_in", 60), RETRY_GEMINI_AFTER)
+                self.retry_groq_at = time.time() + pause
+                why = _which_limit(e) if isinstance(e, RateLimitError) else type(e).__name__
+                print(f"  [switch] {FALLBACK_MODEL} unavailable ({why}), using {MODEL} for {pause:.0f}s", flush=True)
+            else:
+                print(f"  [switch] {FALLBACK_MODEL} made an invalid request, asking {MODEL}", flush=True)
+            return None
+        if not reply and not self._groq_tools_ran:
+            return None
+        self.history.append((text, reply))
+        self.last_model = FALLBACK_MODEL
+        return reply
+
     def _gemini_worked(self):
         if self.on_fallback:
             print(f"  [switch] Gemini is back, using {MODEL} again", flush=True)
@@ -576,6 +610,10 @@ class Chat:
             self._end_request()
 
     def _send_message(self, text):
+        reply = self._groq_first(text)
+        if reply is not None:
+            return Reply(reply, FALLBACK_MODEL)
+
         if self._try_gemini():
             try:
                 reply, _ = self._ask_gemini(text)
@@ -610,7 +648,13 @@ class Chat:
 
     def _send_message_stream(self, text: str):
         self._last_gemini_tool_executed = False
-        
+
+        reply = self._groq_first(text)
+        if reply is not None:
+            if reply:
+                yield reply
+            return
+
         if self._try_gemini():
             executed_any_tool = False
 
@@ -682,14 +726,16 @@ class Chat:
 
                 self._gemini_failed(exc)
 
-        # Gemini is unavailable: use the existing Groq tool loop.
+        # Gemini is unavailable: use the Groq tool loop, waiting out its limit if need be.
         reply = self._ask_groq(text)
         self.history.append((text, reply))
         self.last_model = FALLBACK_MODEL
 
         if reply:
             yield reply
-    def _ask_groq(self, text: str) -> str:
+    def _ask_groq(self, text: str, backup: bool = False) -> str:
+        """backup: Gemini can still answer, so don't wait for a rate limit before a tool has run."""
+        self._groq_tools_ran = False
         messages = [{"role": "system", "content": self._system()}]
         for user, reply in self.history:
             messages += [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
@@ -700,9 +746,11 @@ class Chat:
                 # isn't enough: if the model tries a tool anyway, Groq rejects the whole request)
                 messages.append({"role": "user", "content":
                                  "Stop using tools and answer now with what the results above contain."})
-                return CITATION.sub("", _groq_create(model=FALLBACK_MODEL, messages=messages).choices[0].message.content or "")
+                return CITATION.sub("", _groq_create(model=FALLBACK_MODEL, messages=messages, **GROQ_OPTIONS)
+                                    .choices[0].message.content or "")
             tools = [self.groq_by_name[n] for n in self._tool_names()]
-            m = _groq_create(model=FALLBACK_MODEL, messages=messages, tools=tools).choices[0].message
+            m = _groq_create(wait=not backup or self._groq_tools_ran, model=FALLBACK_MODEL, messages=messages,
+                             tools=tools, **GROQ_OPTIONS).choices[0].message
             if not m.tool_calls:
                 return CITATION.sub("", m.content or "")
             messages.append({"role": "assistant", "content": m.content or "", "tool_calls": [

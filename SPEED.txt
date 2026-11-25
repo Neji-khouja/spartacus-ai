@@ -1,0 +1,49 @@
+HOW THE ASSISTANT WAS MADE FASTER
+=================================
+
+Time from the end of your sentence to its first spoken word (median of real use):
+
+                           Before            Now
+All turns                  8.4 s (48 turns)  2.2 s (31 turns)
+Questions without a tool   6.7 s             1.8 s
+Questions with a tool      11.2 s            4.5 s
+
+By step:
+Speech to text             2.7 s             0.9 s
+Model (with any tools)     2.5 s             0.7 s
+Making the first sentence  2.5 s             0.6 s
+
+Not included above: the pause that ends a recording went from 1.2 s to 0.8 s, the welcome after the
+wake word from about 3 s to 1 s, and opening the speakers (0.9 s) no longer happens for every sentence.
+Laptop: i5-10300H, 8 GB of RAM, GTX 1650.
+
+
+WHAT CHANGED
+------------
+1. Voice on the GPU. On the CPU, Kokoro took as long to make speech as to play it. It falls back to
+   the CPU if the GPU is full.
+2. Voice kept warm. A throwaway word is made while you talk, because an idle GPU is slow to wake.
+3. Small uploads. Recordings are sent as Opus, about 9 times smaller than WAV, with the same transcript.
+   On a slow connection: 3.3 s down to 0.6 s.
+4. One open connection to Groq, shared by speech to text and the model.
+5. The faster model first. Groq (gpt-oss, low effort) answers and Gemini is the backup. Gemini used to
+   go first, and failed in 12 of 48 turns.
+6. Smaller prompts. Screen-control and web-page tools are sent only when needed: half the tokens for a
+   simple question.
+7. Speakers opened once, not for every sentence.
+8. Shorter welcome, shorter end-of-speech pause, no silence before a sentence.
+9. Less in memory. The embedding model loads only for news and note search, and a tool server that is
+   too slow to start is stopped.
+
+Did not help: the wake word on the GPU (it already takes 5 ms per 80 ms of sound), and streaming the
+reply (replies are too short: about 0.1 s).
+
+
+SETTINGS (config.yaml)
+----------------------
+primary              groq or gemini: which one answers first
+silence_seconds      raise it if you get cut off while talking
+interrupt_threshold  raise it if it stops by itself while talking
+
+GPU voice:   pip install "torch==2.15.0+cu132" --index-url https://download.pytorch.org/whl/cu132
+Measure it:  python scripts/latency_report.py

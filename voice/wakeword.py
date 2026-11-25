@@ -15,18 +15,30 @@ from core.config import CONFIG, ROOT
 WAKE_MODEL = CONFIG.get("wake_model", "hey_jarvis")
 WAKE_PHRASE = CONFIG.get("wake_phrase", "hey jarvis")
 WAKE_THRESHOLD = CONFIG.get("wake_threshold", 0.5)
+WAKE_VERIFIER = CONFIG.get("wake_verifier")                  # optional: path to a trained verifier (.pkl)
+VERIFIER_THRESHOLD = CONFIG.get("wake_verifier_threshold", 0.3)
+# while it talks its own voice covers yours, so a lower score is enough (its voice alone scores 0.00)
+INTERRUPT_THRESHOLD = CONFIG.get("interrupt_threshold", 0.15)
 VAD_THRESHOLD = 0.5      # Silero voice detector: wake scores only count while someone is talking
 TARGET_VOICE = 0.05      # level the auto gain boosts a quiet voice towards
 MAX_GAIN = 4.0           # more than this mostly amplifies the mic's own hiss
 _model = None
+_gain = 1.0              # the boost your voice needed the last time you said the wake word
 
 def _get_model():
     global _model
     if _model is None:
         openwakeword.utils.download_models()      # first run only: the shared feature models
         path = os.path.join(ROOT, WAKE_MODEL)
-        _model = Model(wakeword_models=[path if os.path.exists(path) else WAKE_MODEL],
-                       inference_framework="onnx", vad_threshold=VAD_THRESHOLD)
+        model_path = path if os.path.exists(path) else WAKE_MODEL
+        kw = {}
+        vpath = os.path.join(ROOT, WAKE_VERIFIER) if WAKE_VERIFIER else ""
+        if vpath and os.path.exists(vpath):
+            name = os.path.splitext(os.path.basename(WAKE_MODEL))[0]
+            kw = {"custom_verifier_models": {name: vpath},
+                  "custom_verifier_threshold": VERIFIER_THRESHOLD}
+        _model = Model(wakeword_models=[model_path], inference_framework="onnx",
+                       vad_threshold=VAD_THRESHOLD, **kw)
     return _model
 
 def wait_for_wakeword(threshold: float = WAKE_THRESHOLD, show_scores: bool = True) -> tuple[float, float]:
@@ -36,6 +48,7 @@ def wait_for_wakeword(threshold: float = WAKE_THRESHOLD, show_scores: bool = Tru
     show_scores prints the best score of each near-miss, to help tune threshold.
     Returns (noise, voice): the room's background level and how loud you said the wake word, in
     record()'s units, so speech_threshold(noise, voice) can sit between them."""
+    global _gain
     model = _get_model()
     peak = 0.0                          # best score of the current near-miss
     levels = deque(maxlen=50)           # last ~4s of mic levels (80ms blocks), for the noise floor
@@ -67,6 +80,7 @@ def wait_for_wakeword(threshold: float = WAKE_THRESHOLD, show_scores: bool = Tru
                     model.reset()
                 # the wake word is the last ~1s: its loud blocks tell us how loud your voice is
                 voice = float(np.percentile(list(levels)[-12:], 75))
+                _gain = gain
                 return noise, voice
             if score > 0.1:
                 peak = max(peak, score)
@@ -74,3 +88,27 @@ def wait_for_wakeword(threshold: float = WAKE_THRESHOLD, show_scores: bool = Tru
                 if show_scores:
                     meter.log(f"[wake] heard something, best score {peak:.2f} (needs {threshold})")
                 peak = 0.0
+
+
+def heard_while_speaking(done, ignore=lambda: False, threshold: float = INTERRUPT_THRESHOLD) -> bool:
+    """Listen for the wake word while Spartacus is talking. True as soon as it's heard, False once done
+    (a threading.Event) is set. ignore() says when to disregard it: while it says its own name.
+    Not to be run together with wait_for_wakeword: they share the model."""
+    model = _get_model()
+    model.reset()
+    peak = 0.0
+    with sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280) as stream:
+        while not done.is_set():
+            data, _ = stream.read(1280)
+            data = np.clip(data.astype(np.int32) * _gain, -32768, 32767).astype(np.int16)
+            score = max(model.predict(data.flatten()).values())
+            if ignore():
+                continue
+            peak = max(peak, score)
+            if score > threshold:
+                meter.log(f"[wake] {score:.2f} while speaking: stopping")
+                model.reset()
+                return True
+    if peak > 0.03:
+        meter.log(f"[wake] while speaking, best score {peak:.2f} (needs {threshold})")
+    return False

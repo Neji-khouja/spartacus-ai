@@ -4,11 +4,12 @@ import random
 import threading
 
 
-from voice.speak import Speaker, clean, _get_pipeline
+from voice.speak import Speaker, clean, warm_up, open_output, _get_pipeline, DEVICE
 from core.agent import make_chat, set_status_handler
+from core import embeddings
 from core.briefing import stream_briefing, SOURCES_HEADING
 from voice.listen import record, transcribe, speech_threshold
-from voice.wakeword import wait_for_wakeword, WAKE_PHRASE
+from voice.wakeword import wait_for_wakeword, heard_while_speaking, WAKE_PHRASE
 from voice.greetings import Greeter
 from core.config import CONFIG
 from tools import reminders
@@ -16,18 +17,31 @@ from core import google, confirm
 from voice import meter
 from ui import orb_signal
 
-# "briefing" / "brief me", but not "brief me about the stock market": that's a question for the chat
-BRIEFING_REQUEST = re.compile(r"\b(briefing|brief me)\b(?!\s+(about|on)\b)", re.I)
+# "give me my briefing", "brief me": read out directly. The whole sentence has to ask for it, so "I don't want
+# the briefing anymore" or "check my mail, then the briefing" goes to the chat.
+BRIEFING_REQUEST = re.compile(
+    r"^\W*((hey|hi|hello|ok(ay)?|good (morning|afternoon|evening)|please|so|now|yes|alright|spartacus)\W+)*"
+    r"((can|could|would|will) (you|i) (please )?|i('d| would)? (want|like|need)( you)?( to)? |let me |let['’]s |"
+    r"what(['’]s| is) (in )?|(it['’]s )?time for )?"
+    r"((give|read|tell|get|play|start|do|hear|have|show|run|begin)( me| us| out)* )?"
+    r"((my|the|a|your|today['’]s|this morning['’]s|daily|morning|evening|news|full|new|quick|latest)\W+)*"
+    r"(briefing|brief me)"
+    r"(\W+(please|now|today|for today|of today|this morning|again|for me|of the day|for the day|thanks|thank you|"
+    r"spartacus))*\W*$", re.I)
 # "thanks", "no thanks", "that's all", "never mind", "bye": end the conversation with a short goodbye
-END_CONVERSATION = re.compile(r"^\W*(no,?\s+)?((thanks|thank you|that's all|that is all|that's it|that is it|"
-                              r"i'm done|nothing( else)?|never ?mind|bye|goodbye)\W*)+$", re.I)
+# ("I'm good" counts with a thanks or a no, not alone: it can be the answer to "how are you?")
+END_CONVERSATION = re.compile(r"^\W*(?!i['’]m (good|fine|ok(ay)?|all set)\W*$)(no(pe)?,?\s+)?((thanks|thank you|"
+                              r"that['’]s all|that is all|that['’]s it|that is it|i['’]m (done|good|fine|ok(ay)?|all set)|"
+                              r"nothing( else)?|never ?mind|bye|goodbye)\W*)+$", re.I)
 # "stop", "no, I want you to stop", "that's enough", "be quiet": end it silently. The whole sentence
 # has to be the request, so "stop the music and tell me the news" is still a question.
 STOP_REQUEST = re.compile(r"^\W*((no|ok(ay)?|alright|please)\W+)*((i want you to|can you|could you|please|just)\s+)*"
                           r"(stop( talking| it| there| now)?|be quiet|quiet|shut up|(that's |that is )?enough|silence)"
                           r"(\W+(please|now|thanks|thank you))*\W*$", re.I)
-FIRST_PIECE_CHARS = 60         # the first spoken piece is kept short: Kokoro makes a whole piece before
-                               # playing it, so a long opening sentence delays the first word
+# Kokoro makes a whole piece before playing it. On the GPU that takes about 0.5s even for a long one, so
+# sentences stay whole; on the CPU the pieces (and the first one above all) are kept short.
+FIRST_PIECE_CHARS, PIECE_CHARS = (200, 250) if DEVICE == "cuda" else (60, 120)
+SILENCE_SECONDS = CONFIG.get("silence_seconds", 0.8)   # a pause this long means you've finished talking
 FOLLOW_UP_SECONDS = 8          # after an answer, keep listening this long without needing the wake word
 FULL_WELCOME_AFTER = 30 * 60   # a full welcome only if the last conversation ended this long ago
 
@@ -48,9 +62,8 @@ STILL_WORKING = ["Still looking.", "Still on it.", "Almost there."]
 STATUS_GAP = 12                # seconds between two status lines, so it doesn't chatter
 MIN_WAIT_TO_SAY = 5            # a rate-limit wait shorter than this isn't worth announcing
 
-def split_long(sentence, max_len=120):
-    """Split a long sentence at commas/semicolons. Kokoro takes about as long to synthesize speech
-    as to play it, so shorter pieces mean less silence while the next piece is being made."""
+def split_long(sentence, max_len=PIECE_CHARS):
+    """Split a long sentence at commas/semicolons, so a piece is never too long to make in time."""
     if len(sentence) <= max_len:
         return [sentence]
     parts, current = [], ""
@@ -78,10 +91,22 @@ def show_sentence(sentence):
             " ".join(clean(sentence).split()),
             flush=True
         )
+_announcing = None                   # the Speaker of the reminder being said, so the wake word can stop it
+
 def say_now(text):
-    speaker = Speaker(on_start=show_sentence)
+    global _announcing
+    speaker = _announcing = Speaker(on_start=show_sentence)
     speaker.say(text)
     speaker.finish()
+    _announcing = None
+
+def stop_on_wakeword(speaker, done):
+    """Runs while an answer is being prepared and spoken: saying the wake word silences it."""
+    try:
+        if heard_while_speaking(done, ignore=lambda: "spartacus" in speaker.saying.lower()):
+            speaker.stop()
+    except Exception as e:               # no microphone: just can't be interrupted
+        print(f"  (can't listen while speaking: {type(e).__name__}: {e})", flush=True)
 
 # reminders and timers: spoken when nothing else is going on, otherwise right after the conversation ends
 busy = threading.Event()             # set while a conversation is going on
@@ -100,8 +125,12 @@ def alert(items):
 def stream_and_speak(pieces):
     """Speak each sentence as soon as it's generated, printing it as it starts playing, and stop
     speaking at a "Sources" heading (URLs aren't worth reading aloud).
+    Saying the wake word meanwhile stops it.
     Returns (full text, time the model's first text arrived, time the first sentence started playing)."""
     speaker = Speaker(on_start=show_sentence)
+    done = threading.Event()
+    listener = threading.Thread(target=stop_on_wakeword, args=(speaker, done), daemon=True)
+    listener.start()
     buf, full, speaking, carry = "", "", True, ""
     first_text_at, said_any = None, False
     last_status = 0.0                    # when the last status line was queued (0: none yet)
@@ -139,6 +168,7 @@ def stream_and_speak(pieces):
         m = SOURCES_HEADING.search(sentence)
         if m:
             sentence, speaking = sentence[:m.start()], False
+        sentence = clean(sentence)       # before splitting: "(source 1, 2)" can't be recognised in halves
         for part in (split_long(sentence) if said_any else split_first(sentence)):
             speaker.say(part)            # returns at once: synthesis and playback run in the background
             said_any = True
@@ -148,6 +178,8 @@ def stream_and_speak(pieces):
         for piece in pieces:
             first_text_at = first_text_at or time.time()
             buf += piece; full += piece
+            if speaker.stopped.is_set():
+                break
             # a sentence ends at . ! or ? followed by a space; the end of the buffer doesn't count,
             # since a piece can end mid-number ("20." of "20.6") -- the last sentence is said below
             while (m := re.search(r"(.+?[.!?])\s", buf, re.S)):
@@ -155,14 +187,18 @@ def stream_and_speak(pieces):
         say(buf)
     finally:
         set_status_handler(None)
+        pieces.close()                   # interrupted: end what was still being prepared
         speaker.finish()                 # wait until everything queued has been spoken
+        done.set()
+        listener.join()                  # the microphone is free again before the next recording
     return full, first_text_at, speaker.first_audio_at
 
 def answer(chat, text, t1, t2):
     """Speak the answer to one request (the briefing, or the chat's reply)."""
     confirm.new_turn(text)          # lets tools check that the user really said yes
     try:
-        if BRIEFING_REQUEST.search(text):
+        if BRIEFING_REQUEST.match(text):
+            embeddings.warm_up()        # the news ranking needs it; it loads while the weather is read
             # always made fresh: it starts speaking within a second, and a saved one can be hours old
             # (or written in an older format)
             reply, text_at, first_at = stream_and_speak(stream_briefing(force=True))
@@ -200,6 +236,8 @@ def _conversation(chat, greeter, since_last: float):
     # synthesize the welcome while waiting, so it plays the moment the wake word is heard
     greeter.prepare(short=since_last < FULL_WELCOME_AFTER)
     noise, voice = wait_for_wakeword()
+    if speaker := _announcing:
+        speaker.stop()
     print(flush=True)
     busy.set()
     orb_signal.send("listening")
@@ -211,7 +249,9 @@ def _conversation(chat, greeter, since_last: float):
     failures = 0                            # transcriptions in a row that failed or came back empty
     while True:
         orb_signal.send("listening")
-        audio = record(threshold=threshold, start_timeout=FOLLOW_UP_SECONDS if follow_up else None)
+        warm_up()                           # the voice is ready by the time you've finished talking
+        audio = record(threshold=threshold, silence_seconds=SILENCE_SECONDS,
+                       start_timeout=FOLLOW_UP_SECONDS if follow_up else None)
         t1 = time.time()                    # record time isn't counted: that's you talking
         if audio is not None:
             orb_signal.send("thinking")     # until the first sentence of the answer starts playing
@@ -242,7 +282,7 @@ def _conversation(chat, greeter, since_last: float):
         if END_CONVERSATION.match(text):
             greeter.goodbye()
             return
-        answer(chat, text, t1, t2)
+        answer(chat, text, t1, t2)      # (if you interrupt it with the wake word, it listens right away)
         follow_up = True
         print(f"(still listening for {FOLLOW_UP_SECONDS}s: just keep talking, no wake word needed)")
 
@@ -250,6 +290,10 @@ if __name__ == "__main__":
     chat = make_chat(voice=True)
     greeter = Greeter(CONFIG.get("name", "there"), on_start=show_sentence)
     _get_pipeline()                         # load the voice before listening, so the first answer isn't slow
+    try:
+        open_output()
+    except Exception as e:                  # no speaker yet: tried again when there is something to say
+        print(f"  (no audio output yet: {e})")
     print(f"Always listening: say '{WAKE_PHRASE}' to start. After each answer, keep talking for a "
           f"follow-up, or say 'thanks' to finish. Say 'briefing' to hear today's briefing. Ctrl+C to quit.")
     print("Google:", "connected" if google.connected() else "not connected (say 'connect my Google account')")

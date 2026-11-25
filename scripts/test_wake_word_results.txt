@@ -1,0 +1,23 @@
+(spartacus) C:\Users\deadx\OneDrive\Desktop\spartacus>python scripts/wake_eval.py --model models/hey_spartacus_v2.onnx --verifier models/hey_spartacus_v2_verifier.pkl
+
+models/hey_spartacus_v2.onnx   (negative audio: 5.3 minutes)
+  threshold     recall  false wakes  per hour
+        0.3      10/14            3      34.0
+        0.4       8/14            3      34.0
+        0.5       8/14            2      22.6
+        0.6       8/14            2      22.6
+        0.7       7/14            2      22.6
+        0.8       7/14            2      22.6
+        0.9       6/14            2      22.6
+
+models/hey_spartacus_v2.onnx + verifier   (negative audio: 5.3 minutes)
+  threshold     recall  false wakes  per hour
+        0.3      10/14            4      45.3
+        0.4      10/14            2      22.6
+        0.5       9/14            2      22.6
+        0.6       6/14            1      11.3
+        0.7       6/14            0       0.0
+        0.8       5/14            0       0.0
+        0.9       3/14            0       0.0
+
+(spartacus) C:\Users\deadx\OneDrive\Desktop\spartacus>

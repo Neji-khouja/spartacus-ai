@@ -12,6 +12,7 @@ import time
 import random
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from core import memory
 from core.config import CONFIG
 from tools.news import fetch_candidates, pick_news, enrich_stories
 
@@ -21,6 +22,7 @@ BRIEFINGS_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__f
 SOURCES_HEADING = re.compile(r"^\W*Sources\W*$", re.M | re.I)
 
 STORIES_PER_TOPIC = 3
+CANDIDATES = 14           # ranked stories to choose from: when one affair fills the news, most of them repeat it
 RESEARCH_STORIES = 1      # the single most significant item, when one qualifies
 HOURS_BACK = 24
 
@@ -44,6 +46,14 @@ TOPIC_INTRO = {
 
 def briefing_path(day: date | None = None) -> str:
     return os.path.join(BRIEFINGS_DIR, f"{(day or date.today()).isoformat()}.md")
+
+
+def _log_read(topic, stories):
+    """Remember what was read out: "I like the second story" refers to it."""
+    try:
+        memory.log_shown(topic, stories, (CONFIG.get("preferences") or {}).get("mode", "embeddings"))
+    except Exception as e:
+        print(f"  [briefing] could not log the stories: {e}", flush=True)
 
 
 def _get(future):
@@ -177,6 +187,7 @@ def _sections():
         # ---------------------------------------------------------
         explore = []
         said = set()
+        said_texts = []                 # what was read out, for the repeat check
 
         # Process topics in configured order.
         for topic, feed in zip(topics, feeds):
@@ -239,7 +250,7 @@ def _sections():
             # ORDINARY NEWS: preserve existing preference ranking
             # -----------------------------------------------------
             try:
-                picked = pick_news(topic, HOURS_BACK)
+                picked = pick_news(topic, HOURS_BACK, n=CANDIDATES, log=False)
 
             except Exception as e:
                 print(
@@ -253,13 +264,12 @@ def _sections():
                 if story["title"] not in said
             ]
 
-            # a few spare candidates, so a repeat dropped below still leaves STORIES_PER_TOPIC
             candidates = [
                 story for story in fresh
                 if not story["explore"]
-            ][:STORIES_PER_TOPIC + 3]
+            ]
 
-            main = drop_repeats(sorted(said), candidates)[:STORIES_PER_TOPIC]
+            main = drop_repeats(said_texts, candidates)[:STORIES_PER_TOPIC]
 
             explore.extend(
                 story for story in fresh
@@ -279,6 +289,8 @@ def _sections():
             said.update(
                 story["title"] for story in main
             )
+            said_texts.extend(_story_text(story) for story in main)
+            _log_read(topic.lower(), main)
 
             sources.extend(
                 f"- {story['title']} ({story['source']}): "
@@ -298,13 +310,14 @@ def _sections():
         # ---------------------------------------------------------
         # ONE EXPLORATION STORY FOR THE WHOLE BRIEFING
         # ---------------------------------------------------------
-        explore = [
+        explore = drop_repeats(said_texts, [
             story for story in explore
             if story["title"] not in said
-        ]
+        ])
 
         if explore:
             story = random.choice(explore)
+            _log_read(story.get("topic") or "explore", [story])
 
             sources.append(
                 f"- {story['title']} ({story['source']}): "

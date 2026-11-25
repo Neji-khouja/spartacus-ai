@@ -156,30 +156,39 @@ def _parse_response(raw: str) -> list[dict]:
 
 
 def drop_repeats(said: list[str], stories: list[dict]) -> list[dict]:
-    """Remove stories about the same event as one already said in this briefing, or as an earlier
-    story in the list. Two articles on one event are worded differently and score only 0.5-0.8 as
+    """Remove stories about the same event as one already said in this briefing, or as an
+    earlier story in the list. Two articles on one event are worded differently and score only 0.5-0.8 as
     vectors, so no similarity cutoff can tell them from two stories about the same company: a model
-    has to judge it. One short request, titles only. If it fails, the stories are returned unchanged."""
+    has to judge it. One short request, with summaries (a headline like "Fears over the AI boom haven't
+    gone away" doesn't say what it's about). If it fails twice, the stories are returned unchanged."""
     if len(stories) < 2 and not said:
         return stories
     prompt = (
         "A news briefing has already said these stories:\n"
         + json.dumps(said, ensure_ascii=False)
         + "\n\nCandidate stories, numbered:\n"
-        + "\n".join(f"{i}: {clean_text(s.get('title', ''))}" for i, s in enumerate(stories))
+        + "\n".join(f"{i}: {clean_text(s.get('title', ''))} -- {clean_text(s.get('summary', ''))[:200]}"
+                    for i, s in enumerate(stories))
         + "\n\nReturn a JSON array with the numbers of the candidates to REMOVE: those about the SAME event "
           "or development as an already-said story, or as an earlier candidate in the list. A different "
-          "angle on the same event counts as the same event. Two stories about the same company or "
-          "person but different events are NOT repeats. Return [] if there are none."
+          "angle on the same event counts as the same event: reactions to it, investigations of it, its "
+          "effect on a company's shares, or an opinion piece about it. Two stories about the same company, "
+          "person, country or topic but different events are NOT repeats. When in doubt, keep the story. "
+          "Return [] if there are none."
     )
-    try:
-        response = client.models.generate_content(
-            model=MODEL, contents=prompt,
-            config=types.GenerateContentConfig(temperature=0, response_mime_type="application/json"))
-        remove = {n for n in _parse_response(response.text) if isinstance(n, int) and 0 <= n < len(stories)}
-    except Exception as e:
-        print(f"  [briefing] repeat check skipped ({type(e).__name__})", flush=True)
-        return stories
+    for attempt in range(2):
+        try:
+            response = client.models.generate_content(
+                model=MODEL, contents=prompt,
+                # the schema matters: without it the numbers sometimes come back as text ("1")
+                config=types.GenerateContentConfig(temperature=0, response_mime_type="application/json",
+                                                   response_schema=list[int]))
+            remove = {int(n) for n in _parse_response(response.text)} & set(range(len(stories)))
+            break
+        except Exception as e:
+            if attempt == 1:
+                print(f"  [briefing] repeat check skipped ({type(e).__name__})", flush=True)
+                return stories
     for n in sorted(remove):
         print(f"  [briefing] skipped repeat: {stories[n].get('title', '')[:70]}", flush=True)
     return [s for i, s in enumerate(stories) if i not in remove]

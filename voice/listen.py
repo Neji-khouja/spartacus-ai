@@ -7,7 +7,9 @@ import soundfile as sf
 from dotenv import load_dotenv
 from groq import Groq
 import re
+import threading
 
+from core.net import groq_http
 from voice import meter
 
 def _dedupe(text: str) -> str:
@@ -73,6 +75,7 @@ def record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, 
     many seconds. show_level draws a live mic meter. Returns audio or None."""
     block = int(RATE * BLOCK_S)
     vad = _get_vad()
+    threading.Thread(target=_warm_connection, daemon=True).start()   # opens the connection while you speak
     vad.reset_states()
     _enter_pressed()                   # throw away key presses made before recording started
     preroll = deque(maxlen=3)          # keeps ~0.3s before speech starts
@@ -121,13 +124,27 @@ VOCABULARY = "Spartacus, Sousse, Tunis, Tunisia, leblebi, lablabi, harissa, cous
 
 MIN_LOGPROB = -1.0      # Whisper's own threshold for "not sure": below it the words are guesses
 
+_groq = None
+def _groq_client():
+    """One Groq client for the whole run, with the connection kept open between turns."""
+    global _groq
+    if _groq is None:
+        _groq = Groq(api_key=os.environ["GROQ_API_KEY"], timeout=8, max_retries=1, http_client=groq_http)
+    return _groq
+
+def _warm_connection():
+    try:
+        _groq_client().models.list()
+    except Exception:
+        pass
+
 def transcribe(audio, language="en") -> str:
     buf = io.BytesIO()
-    sf.write(buf, audio, RATE, format="WAV")
-    # 15s and one retry: a dropped connection otherwise hangs for minutes (60s x 3 tries)
-    client = Groq(api_key=os.environ["GROQ_API_KEY"], timeout=15, max_retries=1)
+    # Opus: about 10 times smaller than WAV with the same transcript. On a slow upload that's seconds
+    sf.write(buf, audio, RATE, format="OGG", subtype="OPUS")
+    client = _groq_client()
     result = client.audio.transcriptions.create(
-        file=("speech.wav", buf.getvalue()),
+        file=("speech.ogg", buf.getvalue()),
         model="whisper-large-v3-turbo",
         language=language,
         response_format="verbose_json",
