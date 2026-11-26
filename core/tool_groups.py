@@ -35,9 +35,9 @@ GROUPS = {
                   ["set_timer", "set_reminder", "list_reminders", "update_reminder", "cancel_reminder"]),
     "pc": (r"\bopen|launch|\bstart\b|volume|mute|louder|quieter|softer|pause|\bplay\b|resume|skip|"
            r"next song|previous|battery|memory|browser|website|\bsite\b|google|show me|\.com\b|youtube|"
-           r"\bsongs?\b|music|playlist|\bvideos?\b|\bwatch\b|listen to|spotify|linkedin|\bmaps?\b|amazon|wikipedia",
-           ["open_app", "open_site", "search_browser", "search_site", "play_youtube", "media", "system_status",
-            "current_time"]),
+           r"\btype\b|\bwrite\b|notepad|\bsongs?\b|music|playlist|\bvideos?\b|\bwatch\b|listen to|spotify|linkedin|\bmaps?\b|amazon|wikipedia",
+           ["open_app", "open_site", "search_browser", "search_site", "play_youtube", "media", "type_text",
+            "system_status", "current_time"]),
     "weather": (r"weather|forecast|rain|umbrella|temperature|degrees|sunny|cloud|wind|snow|storm|"
                 r"\bhot\b|\bcold\b|\bwarm\b|humid|jacket|what should i wear",
                 ["get_weather"]),

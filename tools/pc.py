@@ -1,6 +1,8 @@
 """Safe local actions for Windows. Only things named in the allowlists below (plus the 'apps' and 'sites'
 sections of config.yaml) can be opened: there is deliberately no way to run an arbitrary command."""
+import ctypes
 import difflib
+import hashlib
 import os
 import re
 import sys
@@ -9,6 +11,7 @@ import urllib.parse
 import webbrowser
 from datetime import datetime
 
+from core import confirm
 from core.config import CONFIG
 
 # built into Windows; add your own in config.yaml under "apps:" (name: command, full path, or protocol like spotify:)
@@ -113,3 +116,93 @@ def system_status() -> dict:
     if bat is not None:
         out.update(battery_percent=round(bat.percent), charging=bool(bat.power_plugged))
     return out
+
+
+# typing without the screen tools: those read every open window, which is slow and made VS Code freeze
+MAX_TYPED = 2000
+
+def _windows() -> list:
+    """(handle, title) of the visible windows, the front one first."""
+    from ctypes import wintypes
+    user32, found = ctypes.windll.user32, []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n and user32.IsWindowVisible(hwnd):
+            buf = ctypes.create_unicode_buffer(n + 1)
+            user32.GetWindowTextW(hwnd, buf, n + 1)
+            found.append((hwnd, buf.value))
+        return True
+    user32.EnumWindows(each, 0)
+    return found
+
+def _to_front(hwnd) -> bool:
+    user32 = ctypes.windll.user32
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)                 # restore it if it's minimized
+    _press(0x10)      # Windows lets only the program that sent the last key bring a window forward: a Shift tap
+    user32.SetForegroundWindow(hwnd)
+    for _ in range(30):
+        if user32.GetForegroundWindow() == hwnd:
+            return True
+        time.sleep(0.05)
+    return False
+
+def _send_text(text: str):
+    """Type text as keyboard input (any language, accents and emoji included)."""
+    from ctypes import wintypes
+
+    class KEYBDINPUT(ctypes.Structure):
+        _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD), ("dwFlags", wintypes.DWORD),
+                    ("time", wintypes.DWORD), ("dwExtraInfo", ctypes.c_size_t)]
+
+    class INPUT(ctypes.Structure):
+        class _U(ctypes.Union):
+            _fields_ = [("ki", KEYBDINPUT), ("pad", ctypes.c_byte * 32)]
+        _anonymous_ = ("u",)
+        _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+    for ch in text:
+        if ch == "\n":
+            _press(0x0D)
+            continue
+        units = ch.encode("utf-16-le")
+        for k in range(0, len(units), 2):
+            code = int.from_bytes(units[k:k + 2], "little")
+            for flags in (0x0004, 0x0004 | 0x0002):        # KEYEVENTF_UNICODE, then key up
+                inp = INPUT(type=1)
+                inp.ki = KEYBDINPUT(0, code, flags, 0, 0)
+                ctypes.windll.user32.SendInput(1, ctypes.byref(inp), ctypes.sizeof(inp))
+        time.sleep(0.004)
+
+def type_text(text: str, window: str) -> dict:
+    """Type text into an app's window, as if on the keyboard. window is a word of the window's title,
+    usually the app's name ('Notepad'). Open the app first with open_app. Needs no screenshot.
+    Needs the user's spoken yes: the first call only asks."""
+    text, window = (text or "")[:MAX_TYPED], (window or "").strip()
+    if not text or not window:
+        return {"error": "Give the text to type and the window's name."}
+    if sys.platform != "win32":
+        return {"error": "typing is only supported on Windows"}
+    short = text if len(text) <= 80 else text[:77] + "..."
+    held = confirm.gate(f"type:{window.lower()}:{hashlib.sha1(text.encode()).hexdigest()[:10]}",
+                        f'Type "{short}" into {window}')
+    if held:
+        return held
+    match = None
+    for _ in range(25):                            # an app that was just opened can take a few seconds
+        match = next(((h, t) for h, t in _windows() if window.lower() in t.lower()), None)
+        if match:
+            break
+        time.sleep(0.2)
+    if not match:
+        return {"error": f"There is no open window called '{window}'. Open the app first."}
+    hwnd, title = match
+    if not _to_front(hwnd):
+        return {"error": f"Windows didn't let me bring '{title}' to the front. Click on it, then ask again."}
+    for start in range(0, len(text), 20):
+        if ctypes.windll.user32.GetForegroundWindow() != hwnd:
+            return {"typed": text[:start], "stopped": "another window came to the front"}
+        _send_text(text[start:start + 20])
+    return {"typed": text, "into": title}

@@ -24,6 +24,8 @@ OPENERS = {
 # when you come back soon after the last conversation
 ACKS = ["Yes?", "Yes, {name}?", "Yeah?", "I'm here.", "Go ahead.", "What's up?", "Yes, I'm listening.",
         "Back already?", "What else, {name}?", "Tell me.", "Sure, go ahead.", "Yes, what is it?"]
+# when you cut an answer off with the wake word
+LISTENING = ["Yes?", "Yeah?", "Go ahead.", "I'm listening.", "Sorry, go ahead.", "Yes, {name}?"]
 # when you end a conversation with "thanks" or "that's all"
 BYES = ["Anytime, {name}.", "Happy to help.", "You got it.", "Talk soon, {name}.", "Sure thing.",
         "Any time.", "Glad I could help, {name}."]
@@ -34,7 +36,7 @@ def _part_of_day(hour: int) -> str:
 
 class Greeter:
     """greeter.prepare() while waiting for the wake word, greeter.greet() once it's heard.
-    greeter.goodbye() when you end the conversation."""
+    greeter.goodbye() when you end the conversation, greeter.listening() when you interrupt an answer."""
 
     def __init__(self, name: str, voice: str = "af_heart", on_start=None):
         self.name, self.voice, self.on_start = name, voice, on_start
@@ -85,6 +87,11 @@ class Greeter:
 
     def goodbye(self):
         text = self._choose(BYES).format(name=self.name)
+        self._play(text, _synthesize(text, self.voice))
+
+    def listening(self):
+        """After you cut an answer off with the wake word: a word so you know it's listening again."""
+        text = self._choose(LISTENING).format(name=self.name)
         self._play(text, _synthesize(text, self.voice))
 
     def _play(self, text, audio):

@@ -39,9 +39,10 @@ END_CONVERSATION = re.compile(r"^\W*(?!i['’]m (good|fine|ok(ay)?|all set)\W*$)
                               r"nothing( else)?|never ?mind|bye|goodbye)\W*)+$", re.I)
 # "stop", "no, I want you to stop", "that's enough", "be quiet": end it silently. The whole sentence
 # has to be the request, so "stop the music and tell me the news" is still a question.
+_STOP = (r"(stop( talking| it| there| now)?|be (quiet|silent)|quiet|shut (up|down)|go (away|to sleep)|"
+         r"leave me alone|(that['’]s |that is )?enough|silence)")
 STOP_REQUEST = re.compile(r"^\W*((no|ok(ay)?|alright|please|spartacus)\W+)*((i want you to|can you|could you|please|just)\s+)*"
-                          r"(stop( talking| it| there| now)?|be (quiet|silent)|quiet|shut (up|down)|go (away|to sleep)|"
-                          r"leave me alone|(that['’]s |that is )?enough|silence)"
+                          + _STOP + r"(\W+(and\W+)?((please|just)\s+)?" + _STOP + r")*"     # "stop and be quiet"
                           r"(\W+(please|now|thanks|thank you))*\W*$", re.I)
 # Kokoro makes a whole piece before playing it. On the GPU that takes about 0.5s even for a long one, so
 # sentences stay whole; on the CPU the pieces (and the first one above all) are kept short.
@@ -59,8 +60,6 @@ FULL_WELCOME_AFTER = 30 * 60   # a full welcome only if the last conversation en
 # preferences) get none: their answer arrives about as soon as the filler would finish.
 FILLERS = {"web_search": ["Let me look that up.", "Searching now.", "One moment, I'll check."],
            "get_news": ["Getting the latest news.", "Let me pull up the news."],
-           "ask_legal": ["Let me check the legal texts. This can take a minute.",
-                         "I'll look that up in the legal documents. It takes a moment."],
                          "get_agenda": ["Checking your calendar."],
             "unread_summary": ["Checking your inbox."],
             "search_mail": ["Searching your mail."],
@@ -138,7 +137,8 @@ def stream_and_speak(pieces):
     """Speak each sentence as soon as it's generated, printing it as it starts playing, and stop
     speaking at a "Sources" heading (URLs aren't worth reading aloud).
     Saying the wake word meanwhile stops it.
-    Returns (full text, time the model's first text arrived, time the first sentence started playing)."""
+    Returns (full text, time the model's first text arrived, time the first sentence started playing,
+    whether the wake word cut it off)."""
     speaker = Speaker(on_start=show_sentence)
     done = threading.Event()
     listener = threading.Thread(target=stop_on_wakeword, args=(speaker, done), daemon=True)
@@ -162,6 +162,8 @@ def stream_and_speak(pieces):
                 line = random.choice(STILL_WORKING)
             else:
                 return
+        elif kind == "step":
+            line = value
         elif kind == "wait" and value >= MIN_WAIT_TO_SAY:
             line = f"I've hit a usage limit. Give me about {round(value)} seconds."
         else:
@@ -204,21 +206,21 @@ def stream_and_speak(pieces):
         speaker.finish()                 # wait until everything queued has been spoken
         done.set()
         listener.join()                  # the microphone is free again before the next recording
-    return full, first_text_at, speaker.first_audio_at
+    return full, first_text_at, speaker.first_audio_at, speaker.stopped.is_set()
 
 def answer(chat, text, t1, t2):
-    """Speak the answer to one request (the briefing, or the chat's reply)."""
+    """Speak the answer to one request (the briefing, or the chat's reply). True if you cut it off."""
     confirm.new_turn(text)          # lets tools check that the user really said yes
     try:
         if BRIEFING_REQUEST.match(text):
             embeddings.warm_up()        # the news ranking needs it; it loads while the weather is read
             # always made fresh: it starts speaking within a second, and a saved one can be hours old
             # (or written in an older format)
-            reply, text_at, first_at = stream_and_speak(stream_briefing(force=True))
+            reply, text_at, first_at, cut = stream_and_speak(stream_briefing(force=True))
             chat.add_turn(text, reply)      # so follow-ups like "tell me more about the second story" work
             model = "briefing"
         else:
-            reply, text_at, first_at = stream_and_speak(chat.send_message_stream(text))
+            reply, text_at, first_at, cut = stream_and_speak(chat.send_message_stream(text))
             model = chat.last_model
         if first_at:
             # model = transcript to the model's first text (includes tool calls); voice = making that
@@ -226,6 +228,7 @@ def answer(chat, text, t1, t2):
             print(f"[timing] {model} | transcribe {t2-t1:.1f}s | model {text_at-t2:.1f}s | "
                   f"voice {first_at-text_at:.1f}s | end of speech to first word {first_at-t1:.1f}s | "
                   f"total {time.time()-t1:.1f}s")
+        return cut
     except sd.PortAudioError:
         raise                           # the speaker is gone: handled by the main loop
     except Exception as e:
@@ -330,7 +333,8 @@ def _conversation(chat, greeter, since_last: float):
         if END_CONVERSATION.match(text):
             greeter.goodbye()
             return
-        answer(chat, text, t1, t2)      # (if you interrupt it with the wake word, it listens right away)
+        if answer(chat, text, t1, t2):
+            greeter.listening()
         follow_up = True
         print(f"(still listening for {FOLLOW_UP_SECONDS}s: just keep talking, no wake word needed)")
 

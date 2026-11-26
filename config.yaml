@@ -19,6 +19,8 @@ site_searches:
   moodle: "https://your-moodle/search/index.php?q={q}"
 
 history_turns: 6
+legal_space: pompiluis/tunisian-legal-rag   # Hugging Face Space for questions about Tunisian law (key: LEGAL_API_KEY in .env)
+legal_mode: agent              # agent (checks every point, slower) or fast, when you don't say which
 silence_seconds: 0.8        # a pause this long means you've finished talking: raise it if you get cut off
 search_model: gemini-3.1-flash-lite    
 search_provider: gemini

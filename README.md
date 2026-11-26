@@ -36,6 +36,9 @@ Spartacus is a hands-free voice assistant that runs on a Windows laptop. Say “
    GROQ_API_KEY=...
    # optional: a backup Groq key from another account, used when the first hits its limit
    GROQ_API_KEY_2=...
+   # optional: the key of the legal assistant's Hugging Face Space, for questions about Tunisian law
+   # (agent mode by default, which checks every point: say "fast mode" for a quick answer; legal_mode in config.yaml)
+   LEGAL_API_KEY=...
    ```
 
 3. Edit `config.yaml`: your name, city, news topics, stock watchlist, and the wake word model and threshold.

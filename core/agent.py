@@ -29,7 +29,7 @@ from tools.preferences import like_topic, dislike_topic, show_preferences, like_
 from tools.notes import (add_note, read_notes, search_notes, update_note, delete_note,
                          add_todo, list_todos, complete_todo, remove_todo)
 from tools.reminders import set_timer, set_reminder, list_reminders, update_reminder, cancel_reminder
-from tools.pc import open_app, open_site, search_browser, media, current_time, system_status
+from tools.pc import open_app, open_site, search_browser, media, current_time, system_status, type_text
 from tools.web_actions import play_youtube, search_site
 from tools.gcal import get_agenda, next_event, find_events, create_event, update_event, delete_event
 from tools.gmail import unread_summary, search_mail
@@ -95,7 +95,9 @@ SYSTEM_TEMPLATE = (
     "address or for who they can email. "
     "When the user tells you to google, search or look something up for them to see, call search_browser, or "
     "search_site if they name the site. To play a song or a video, call play_youtube. "
-    "To click or type on the screen, first call windows__Snapshot, then pass the label it gives. "
+    "To type text into an app, open it with open_app if needed, then call type_text: it needs no screenshot. "
+    "Use windows__Snapshot only when you must see or click something on the screen: it is slow; pass the "
+    "number label it gives to windows__Click or windows__Type. "
     "To open an app, call open_app; use windows__App only for an app open_app doesn't know, or to "
     "arrange windows. "
     "When the user asks a question that you must answer yourself, call web_search, but only for facts that "
@@ -114,7 +116,8 @@ _status_handler = None
 def set_status_handler(fn):
     """fn(kind, value) is told what's happening while an answer is being prepared, so the voice
     agent can say it: ("tool", tool name) when a tool is called, ("wait", seconds) when every Groq
-    key is at its limit and we wait for one. None stops it."""
+    key is at its limit and we wait for one, ("step", a line to say) from a tool telling what it's doing.
+    None stops it."""
     global _status_handler
     _status_handler = fn
 
@@ -182,7 +185,7 @@ TOOLS = [show_tool(t) for t in [get_news, get_weather, get_stock_quote, web_sear
                                 add_note, read_notes, search_notes, update_note, delete_note,
                                 add_todo, list_todos, complete_todo, remove_todo,
                                 set_timer, set_reminder, list_reminders, update_reminder, cancel_reminder,
-                                open_app, open_site, search_browser, search_site, play_youtube, media,
+                                open_app, open_site, search_browser, search_site, play_youtube, media, type_text,
                                 current_time, system_status,
                                 get_agenda, next_event, find_events, create_event, update_event, delete_event,
                                 unread_summary, search_mail,
@@ -421,7 +424,6 @@ class Chat:
                     if calls[i][0] in {
                         "web_search",
                         "get_news",
-                        "ask_legal",
                         "get_agenda",
                         "unread_summary",
                         "search_mail",
@@ -758,6 +760,7 @@ class Chat:
     def _ask_groq(self, text: str, backup: bool = False) -> str:
         """backup: Gemini can still answer, so don't wait for a rate limit before a tool has run."""
         self._groq_tools_ran = False
+        retried = nudged = False
         messages = [{"role": "system", "content": self._system()}]
         for user, reply in self.history:
             messages += [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
@@ -771,9 +774,22 @@ class Chat:
                 return CITATION.sub("", _groq_create(model=FALLBACK_MODEL, messages=messages, **GROQ_OPTIONS)
                                     .choices[0].message.content or "")
             tools = [self.groq_by_name[n] for n in self._tool_names()]
-            m = _groq_create(wait=not backup or self._groq_tools_ran, model=FALLBACK_MODEL, messages=messages,
-                             tools=tools, **GROQ_OPTIONS).choices[0].message
+            try:
+                m = _groq_create(wait=not backup or self._groq_tools_ran, model=FALLBACK_MODEL, messages=messages,
+                                 tools=tools, **GROQ_OPTIONS).choices[0].message
+            except BadRequestError as e:
+                if "tool_use_failed" not in str(e) or retried or round_ >= MAX_TOOL_ROUNDS - 2:
+                    raise
+                retried = True
+                print(f"  [retry] invalid tool call: {str(e)[:120]}", flush=True)
+                messages.append({"role": "user", "content": "Your last tool call was rejected: "
+                                 f"{str(e)[:400]}. Call the tool again with valid arguments, or answer without it."})
+                continue
             if not m.tool_calls:
+                if not (m.content or "").strip() and self._groq_tools_ran and not nudged:
+                    nudged = True        # gpt-oss sometimes stops after a tool with nothing to say
+                    messages.append({"role": "user", "content": "Continue: finish what I asked."})
+                    continue
                 return CITATION.sub("", m.content or "")
             messages.append({"role": "assistant", "content": m.content or "", "tool_calls": [
                 {"id": c.id, "type": "function",
