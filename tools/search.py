@@ -115,8 +115,9 @@ def _wikipedia(query: str, lang: str) -> list[dict]:
 
 
 # the tool
-_resting = {}                  # provider -> time it ran out of quota: skipped for CACHE_SECONDS, so a dead
-                               # provider doesn't cost a failed request on every search
+REST_SECONDS = 3600
+_resting = {}                  # provider -> time it ran out of quota: skipped for REST_SECONDS, so a dead
+                               # provider doesn't cost a failed request (about 2s) on every search
 
 def _chain() -> list[tuple[str, str]]:
     """(provider, key) pairs to try in order: WEB_SEARCH_API first, then TAVILY_API_KEY as the backup.
@@ -145,7 +146,7 @@ def web_search(query: str, lang: str = "en") -> list[dict]:
         hit = _cache.get((provider, query, lang))
         if hit and time.time() - hit[0] < CACHE_SECONDS:
             return hit[1]
-        if time.time() - _resting.get(provider, 0) < CACHE_SECONDS:
+        if time.time() - _resting.get(provider, 0) < REST_SECONDS:
             continue
         if provider not in _announced:
             _announced.add(provider)

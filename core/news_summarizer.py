@@ -6,7 +6,14 @@ import re
 import threading
 import time
 
+import os
+
+import httpx
+from google.genai import errors
+from groq import Groq
+
 from core.gemini_client import client, MODEL, types
+from core.net import groq_http
 
 
 MIN_DESCRIPTION_LENGTH = 350
@@ -155,12 +162,44 @@ def _parse_response(raw: str) -> list[dict]:
     return parsed
 
 
+GEMINI_REST = 300           # after Gemini fails, the briefing leaves it alone this long
+_gemini_down_until = 0.0
+# when Gemini is down, the repeat check runs on Groq's small model: it has its own limits, so the
+# chat's model isn't slowed down by it
+REPEAT_BACKUP = "openai/gpt-oss-20b"
+
+
+def _generate(prompt: str, **config):
+    """One Gemini call for the briefing. When Gemini is overloaded, the next calls fail at once
+    instead of each waiting for its own timeout: that made a briefing take two minutes."""
+    global _gemini_down_until
+    if time.time() < _gemini_down_until:
+        raise RuntimeError("Gemini was unavailable a moment ago")
+    try:
+        return client.models.generate_content(model=MODEL, contents=prompt,
+                                              config=types.GenerateContentConfig(**config))
+    except Exception as e:
+        if (isinstance(e, (errors.ServerError, httpx.TimeoutException, httpx.ConnectError))
+                or (isinstance(e, errors.ClientError) and e.code == 429)):
+            _gemini_down_until = time.time() + GEMINI_REST
+        raise
+
+
+def _numbers_from_groq(prompt: str) -> list:
+    key = os.environ.get("GROQ_API_KEY_2") or os.environ["GROQ_API_KEY"]
+    reply = Groq(api_key=key, max_retries=0, timeout=15, http_client=groq_http).chat.completions.create(
+        model=REPEAT_BACKUP, messages=[{"role": "user", "content": prompt + " Reply with the JSON array only."}],
+        temperature=0, reasoning_effort="low").choices[0].message.content or "[]"
+    return json.loads(reply[reply.find("["):reply.rfind("]") + 1] or "[]")
+
+
 def drop_repeats(said: list[str], stories: list[dict]) -> list[dict]:
     """Remove stories about the same event as one already said in this briefing, or as an
     earlier story in the list. Two articles on one event are worded differently and score only 0.5-0.8 as
     vectors, so no similarity cutoff can tell them from two stories about the same company: a model
     has to judge it. One short request, with summaries (a headline like "Fears over the AI boom haven't
-    gone away" doesn't say what it's about). If it fails twice, the stories are returned unchanged."""
+    gone away" doesn't say what it's about). Gemini first, Groq's small model if Gemini is down; if both
+    fail, the stories are returned unchanged."""
     if len(stories) < 2 and not said:
         return stories
     prompt = (
@@ -176,19 +215,17 @@ def drop_repeats(said: list[str], stories: list[dict]) -> list[dict]:
           "person, country or topic but different events are NOT repeats. When in doubt, keep the story. "
           "Return [] if there are none."
     )
-    for attempt in range(2):
+    try:
+        # the schema matters: without it the numbers sometimes come back as text ("1")
+        numbers = _parse_response(_generate(prompt, temperature=0, response_mime_type="application/json",
+                                            response_schema=list[int]).text)
+    except Exception:
         try:
-            response = client.models.generate_content(
-                model=MODEL, contents=prompt,
-                # the schema matters: without it the numbers sometimes come back as text ("1")
-                config=types.GenerateContentConfig(temperature=0, response_mime_type="application/json",
-                                                   response_schema=list[int]))
-            remove = {int(n) for n in _parse_response(response.text)} & set(range(len(stories)))
-            break
+            numbers = _numbers_from_groq(prompt)
         except Exception as e:
-            if attempt == 1:
-                print(f"  [briefing] repeat check skipped ({type(e).__name__})", flush=True)
-                return stories
+            print(f"  [briefing] repeat check skipped ({type(e).__name__})", flush=True)
+            return stories
+    remove = {int(n) for n in numbers if str(n).strip().isdigit()} & set(range(len(stories)))
     for n in sorted(remove):
         print(f"  [briefing] skipped repeat: {stories[n].get('title', '')[:70]}", flush=True)
     return [s for i, s in enumerate(stories) if i not in remove]
@@ -309,19 +346,12 @@ CANDIDATE STORIES:
 """
 
     try:
-        response = client.models.generate_content(
-            model=MODEL,
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                temperature=0.2,
-                response_mime_type="application/json",
-            ),
-        )
+        response = _generate(prompt, temperature=0.2, response_mime_type="application/json")
 
         results = _parse_response(response.text)
 
-    except Exception:
-        logging.exception("AI research evaluation failed")
+    except Exception as e:
+        print(f"  [briefing] AI research check skipped ({type(e).__name__})", flush=True)
         raise
 
     by_id = {story["id"]: story for story in candidates}
@@ -494,14 +524,7 @@ ARTICLES:
 """
 
         try:
-            response = client.models.generate_content(
-                model=MODEL,
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    temperature=0.2,
-                    response_mime_type="application/json",
-                ),
-            )
+            response = _generate(prompt, temperature=0.2, response_mime_type="application/json")
 
             results = _parse_response(response.text)
 
@@ -519,8 +542,8 @@ ARTICLES:
 
             _save_cached(cache_key, summaries)
 
-        except Exception:
-            logging.exception("Article summarization failed")
+        except Exception as e:                  # the feeds' own descriptions are used instead
+            print(f"  [briefing] summaries skipped ({type(e).__name__})", flush=True)
             return stories
 
     updated = []

@@ -9,6 +9,8 @@ import sounddevice as sd
 import torch
 from kokoro import KPipeline
 
+from voice import devices
+
 logging.getLogger("phonemizer").setLevel(logging.ERROR)
 
 _pipeline = None
@@ -32,6 +34,9 @@ def warm_up():
 def clean(text: str) -> str:
     text = re.sub(r"\((?:Sources?)[^)]*\)", "", text, flags=re.I)
     text = re.sub(r"\s*【[^】]*】", "", text)                 # gpt-oss citation marks: 【0†summary】
+    # the model writes non-breaking hyphens and spaces ("single‑step"): the voice mispronounces them
+    text = re.sub(r"[\u2010\u2011\u2012]", "-", text)
+    text = re.sub(r"[\u00a0\u2007\u2009\u202f]", " ", text)
     # "17 °C", "17C" or "17 degrees Celsius" is said (and shown) as "17 degrees"
     text = re.sub(r"\s*(?:°|º|\bdegrees?\b)\s*C(?:elsius)?\b|\s*℃|(?<=\d)C\b", " degrees", text)
     text = re.sub(r"\s*(?:°|º)\s*F\b", " degrees Fahrenheit", text)
@@ -65,7 +70,7 @@ def _synthesize(text: str, voice: str):
 # The speaker is opened once and kept, stopped, between answers. Opening it takes about a second with
 # some drivers (that was a second before every sentence), starting it takes no time.
 _out = None
-_out_lock = threading.Lock()            # one voice at a time
+_out_lock = threading.RLock()           # one voice at a time
 BLOCK = int(0.05 * RATE)                # how quickly an interruption is noticed
 
 def open_output():
@@ -74,11 +79,13 @@ def open_output():
         _out = sd.OutputStream(samplerate=RATE, channels=1, dtype="float32")
     return _out
 
+@devices.before_reset
 def _close_output():
     global _out
-    if _out is not None:
-        _out.close(ignore_errors=True)
-        _out = None
+    with _out_lock:
+        if _out is not None:
+            _out.close(ignore_errors=True)
+            _out = None
 
 def _write(audio, stopped):
     """Play one piece, or as much of it as was said before stopped was set."""

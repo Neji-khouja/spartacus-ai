@@ -3,7 +3,7 @@ fallback_model: openai/gpt-oss-120b
 primary: groq               # which answers first: groq (fallback_model, faster) or gemini (model); the other is the backup
 wake_model: models/hey_spartacus_v2.onnx
 wake_phrase: hey spartacus
-wake_threshold: 0.5
+wake_threshold: 0.35        # lower: it hears you more easily, but wakes by mistake more often
 wake_verifier: models/hey_spartacus_v2_verifier.pkl
 wake_verifier_threshold: 0.3
 interrupt_threshold: 0.15   # saying the wake word while it talks stops it: raise it if it stops by itself

@@ -1,20 +1,22 @@
+import os
 import re
 import time
 import random
 import threading
 
+import sounddevice as sd
 
 from voice.speak import Speaker, clean, warm_up, open_output, _get_pipeline, DEVICE
 from core.agent import make_chat, set_status_handler
 from core import embeddings
-from core.briefing import stream_briefing, SOURCES_HEADING
-from voice.listen import record, transcribe, speech_threshold
+from core.briefing import stream_briefing, briefing_path, SOURCES_HEADING
+from voice.listen import record, transcribe, speech_threshold, last as last_recording
 from voice.wakeword import wait_for_wakeword, heard_while_speaking, WAKE_PHRASE
 from voice.greetings import Greeter
 from core.config import CONFIG
 from tools import reminders
 from core import google, confirm
-from voice import meter
+from voice import devices, meter
 from ui import orb_signal
 
 # "give me my briefing", "brief me": read out directly. The whole sentence has to ask for it, so "I don't want
@@ -31,17 +33,25 @@ BRIEFING_REQUEST = re.compile(
 # "thanks", "no thanks", "that's all", "never mind", "bye": end the conversation with a short goodbye
 # ("I'm good" counts with a thanks or a no, not alone: it can be the answer to "how are you?")
 END_CONVERSATION = re.compile(r"^\W*(?!i['’]m (good|fine|ok(ay)?|all set)\W*$)(no(pe)?,?\s+)?((thanks|thank you|"
-                              r"that['’]s all|that is all|that['’]s it|that is it|i['’]m (done|good|fine|ok(ay)?|all set)|"
+                              r"that['’]s all|that is all|that(['’]ll| will) be all|that['’]s it|that is it|"
+                              r"i['’]m (done|good|fine|ok(ay)?|all set)|nah|you can stop|i changed my mind|"
+                              r"i (don['’]t|do not) (want|need) (you to do )?(anything|nothing)( else| anymore)?|"
                               r"nothing( else)?|never ?mind|bye|goodbye)\W*)+$", re.I)
 # "stop", "no, I want you to stop", "that's enough", "be quiet": end it silently. The whole sentence
 # has to be the request, so "stop the music and tell me the news" is still a question.
-STOP_REQUEST = re.compile(r"^\W*((no|ok(ay)?|alright|please)\W+)*((i want you to|can you|could you|please|just)\s+)*"
-                          r"(stop( talking| it| there| now)?|be quiet|quiet|shut up|(that's |that is )?enough|silence)"
+STOP_REQUEST = re.compile(r"^\W*((no|ok(ay)?|alright|please|spartacus)\W+)*((i want you to|can you|could you|please|just)\s+)*"
+                          r"(stop( talking| it| there| now)?|be (quiet|silent)|quiet|shut (up|down)|go (away|to sleep)|"
+                          r"leave me alone|(that['’]s |that is )?enough|silence)"
                           r"(\W+(please|now|thanks|thank you))*\W*$", re.I)
 # Kokoro makes a whole piece before playing it. On the GPU that takes about 0.5s even for a long one, so
 # sentences stay whole; on the CPU the pieces (and the first one above all) are kept short.
 FIRST_PIECE_CHARS, PIECE_CHARS = (200, 250) if DEVICE == "cuda" else (60, 120)
 SILENCE_SECONDS = CONFIG.get("silence_seconds", 0.8)   # a pause this long means you've finished talking
+# you paused in the middle: "open a video called...", "can you put a". Wait for the rest of the sentence
+UNFINISHED = re.compile(r"(\.\.\.|…|,|\b(a|an|the|to|and|or|but|of|for|with|my|your|called|named|because|if))\s*$", re.I)
+CLEAR_SPEECH = 1.0             # seconds of voice: below this, a recording with no words was just noise
+MAX_NOISES = 3                 # noises in a row before going back to waiting for the wake word
+REST_SECONDS = 4               # how long to wait for it
 FOLLOW_UP_SECONDS = 8          # after an answer, keep listening this long without needing the wake word
 FULL_WELCOME_AFTER = 30 * 60   # a full welcome only if the last conversation ended this long ago
 
@@ -55,6 +65,8 @@ FILLERS = {"web_search": ["Let me look that up.", "Searching now.", "One moment,
             "unread_summary": ["Checking your inbox."],
             "search_mail": ["Searching your mail."],
             "convert_currency": ["Checking the rate."],
+            "play_youtube": ["Finding it on YouTube."],
+            "get_briefing": ["Let me put today's news together. It takes a moment."],
             "fetch__fetch": ["Let me read that page."],
             "windows__Snapshot": ["Looking at the screen."],
             "windows__App": ["Opening it."],}
@@ -142,8 +154,8 @@ def stream_and_speak(pieces):
         if said_any:
             return                       # the answer is being spoken: don't talk over it
         if kind == "tool":
-            if value not in FILLERS:
-                return
+            if value not in FILLERS or (value == "get_briefing" and os.path.exists(briefing_path())):
+                return                   # (a saved briefing is instant: nothing to wait for)
             if not last_status:
                 line = random.choice(FILLERS[value])
             elif now - last_status >= STATUS_GAP:
@@ -177,7 +189,8 @@ def stream_and_speak(pieces):
     try:
         for piece in pieces:
             first_text_at = first_text_at or time.time()
-            buf += piece; full += piece
+            buf += re.sub(r"(?<=[a-z][.!?])(?=[A-Z])", " ", piece)     # "guidelines.Is there" is two sentences
+            full += piece
             if speaker.stopped.is_set():
                 break
             # a sentence ends at . ! or ? followed by a space; the end of the buffer doesn't count,
@@ -213,8 +226,30 @@ def answer(chat, text, t1, t2):
             print(f"[timing] {model} | transcribe {t2-t1:.1f}s | model {text_at-t2:.1f}s | "
                   f"voice {first_at-text_at:.1f}s | end of speech to first word {first_at-t1:.1f}s | "
                   f"total {time.time()-t1:.1f}s")
+    except sd.PortAudioError:
+        raise                           # the speaker is gone: handled by the main loop
     except Exception as e:
         print("spartacus: (error)", e)
+        say_now("Sorry, something went wrong on my side. Could you ask me again?")   # not silence
+
+def rest_of_sentence(text, threshold, t1):
+    """If the sentence stops in the middle, listen for the rest. Returns the text and when you stopped talking."""
+    for _ in range(3):
+        if not UNFINISHED.search(text):
+            break
+        print(f"you: {text}  (unfinished: waiting for the rest)")
+        orb_signal.send("listening")
+        more = record(threshold=threshold, silence_seconds=SILENCE_SECONDS, start_timeout=REST_SECONDS)
+        if more is None:
+            break
+        t1 = time.time()
+        try:
+            text = re.sub(r"[.…,\s]+$", "", text) + " " + transcribe(more)
+        except Exception as e:
+            print(f"  (couldn't transcribe the rest: {type(e).__name__})")
+            break
+    orb_signal.send("thinking")
+    return text, t1
 
 def conversation(chat, greeter, since_last: float):
     """One conversation; afterwards, say any reminder that came due while it lasted."""
@@ -247,6 +282,7 @@ def _conversation(chat, greeter, since_last: float):
           f"your voice {voice:.3f}, speech threshold {threshold:.3f}]")
     follow_up = False
     failures = 0                            # transcriptions in a row that failed or came back empty
+    noises = 0                              # recordings in a row that were only noise
     while True:
         orb_signal.send("listening")
         warm_up()                           # the voice is ready by the time you've finished talking
@@ -264,8 +300,18 @@ def _conversation(chat, greeter, since_last: float):
             print(f"spartacus: (couldn't transcribe: {type(e).__name__}: {e})")
             text = None
         t2 = time.time()
+        if not text and text is not None and (last_recording["noise"]
+                                              or last_recording["speech_seconds"] < CLEAR_SPEECH):
+            # a door, a cough, the TV: not worth an answer. Keep listening quietly
+            noises += 1
+            print("(only noise: still listening)")
+            if noises >= MAX_NOISES:
+                return
+            follow_up = True
+            continue
+        noises = 0
         if not text:
-            # stay in the conversation and ask again, instead of going back to the wake word;
+            # you said something it couldn't make out: ask again, instead of going back to the wake word;
             # after two misses in a row, give up (the connection is down, or nobody is talking to us)
             failures += 1
             if failures >= 2:
@@ -276,6 +322,8 @@ def _conversation(chat, greeter, since_last: float):
             follow_up = True
             continue
         failures = 0
+        text, t1 = rest_of_sentence(text, threshold, t1)
+        t2 = max(t2, t1)
         print("you:", text)
         if STOP_REQUEST.match(text):
             return                          # stop means stop: no goodbye
@@ -304,7 +352,12 @@ if __name__ == "__main__":
     last_end = 0.0                          # when the last conversation ended (0: none yet)
     try:
         while True:
-            conversation(chat, greeter, time.time() - last_end)
+            try:
+                conversation(chat, greeter, time.time() - last_end)
+            except sd.PortAudioError as e:      # the speaker went away in the middle: don't crash
+                print(f"  [audio] lost, looking for the devices again ({str(e)[:90]})", flush=True)
+                time.sleep(3)
+                devices.reset()
             last_end = time.time()
     except KeyboardInterrupt:
         print(chr(10) + "bye")

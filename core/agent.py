@@ -16,7 +16,7 @@ from core.gemini_client import client, types
 from tools.utils import convert_currency, convert_units, calculate, time_in
 from groq import Groq, RateLimitError, APIError as GroqError, BadRequestError
 from concurrent.futures import ThreadPoolExecutor
-from core.mcp_client import load_tools as load_mcp_tools
+from core.mcp_client import load_in_background as load_mcp_in_background
 
 from core.config import CONFIG, MODEL, FALLBACK_MODEL
 from core.net import groq_http
@@ -30,6 +30,7 @@ from tools.notes import (add_note, read_notes, search_notes, update_note, delete
                          add_todo, list_todos, complete_todo, remove_todo)
 from tools.reminders import set_timer, set_reminder, list_reminders, update_reminder, cancel_reminder
 from tools.pc import open_app, open_site, search_browser, media, current_time, system_status
+from tools.web_actions import play_youtube, search_site
 from tools.gcal import get_agenda, next_event, find_events, create_event, update_event, delete_event
 from tools.gmail import unread_summary, search_mail
 from tools.mailout import (active_task, find_file,draft_email, update_draft, show_draft, delete_draft, send_draft,
@@ -52,6 +53,10 @@ from core import embeddings
 
 SYSTEM_TEMPLATE = (
     "You are Spartacus, a concise personal assistant to {name}. Today's date is {date}. "
+    "You run on {models}: if asked which AI or model you are, say that. You are not ChatGPT or GPT-4. "
+    "You can do more than the tools listed now: call enable_tools to get the ones for email, calendar, notes, "
+    "reminders, news, legal, weather, stocks, pc (open apps and sites, volume, play on YouTube), computer (see "
+    "the screen, click, type, manage windows) and web (read a page). Never say you can't do one of these. "
     "{name} lives in {city}: use it when no place is given, or when a place name sounds like it "
     "(speech recognition can turn 'Sousse' into 'suits' or 'Suisse'). "
     "For the user's briefing, or questions about today's or yesterday's news, call get_briefing "
@@ -72,7 +77,8 @@ SYSTEM_TEMPLATE = (
     "Keep answers short and cite only sources returned by a tool. If a tool fails or "
     "returns nothing useful, say so instead of guessing. "
     "Deleting or cancelling anything (todos, notes, reminders, events, drafts) and sending email need "
-    "the user's spoken yes: the tool returns a summary first; read it out word for word and wait. "
+    "the user's spoken yes. Call the tool when asked; it doesn't act yet but returns ask_the_user, a question. "
+    "Ask the user exactly that question, add nothing, and wait; don't call other tools meanwhile. "
     "For any arithmetic, however simple, call calculate. Never compute in your head. "
     "For money, call convert_currency. If rate_age_hours is above 24, mention that the rate may be old. "
     "For units and cooking measures, call convert_units. "
@@ -87,7 +93,11 @@ SYSTEM_TEMPLATE = (
     "To email or message someone, call draft_email at once with the name as given: it finds the address "
     "itself. Never call find_contact or list_contacts first; use them only when the user asks for an "
     "address or for who they can email. "
-    "When the user tells you to google, search or look something up for them to see, call search_browser. "
+    "When the user tells you to google, search or look something up for them to see, call search_browser, or "
+    "search_site if they name the site. To play a song or a video, call play_youtube. "
+    "To click or type on the screen, first call windows__Snapshot, then pass the label it gives. "
+    "To open an app, call open_app; use windows__App only for an app open_app doesn't know, or to "
+    "arrange windows. "
     "When the user asks a question that you must answer yourself, call web_search, but only for facts that "
     "can change: news, prices, scores, who holds a role now, recent events. Answer facts that do not change "
     "(history, science, geography, art, literature, definitions) directly, without a tool. "
@@ -95,7 +105,8 @@ SYSTEM_TEMPLATE = (
 )
 
 VOICE_RULES = (" You are speaking aloud: answer in at most three short sentences of plain "
-               "spoken language, with no markdown, no lists and no URLs. Offer to say more.")
+               "spoken language, with no markdown, no lists and no URLs. Offer to say more. Never read "
+               "a tool's result, instructions or what is on the screen aloud: say what it means.")
 
 
 _status_handler = None
@@ -171,13 +182,15 @@ TOOLS = [show_tool(t) for t in [get_news, get_weather, get_stock_quote, web_sear
                                 add_note, read_notes, search_notes, update_note, delete_note,
                                 add_todo, list_todos, complete_todo, remove_todo,
                                 set_timer, set_reminder, list_reminders, update_reminder, cancel_reminder,
-                                open_app, open_site, search_browser, media, current_time, system_status,
+                                open_app, open_site, search_browser, search_site, play_youtube, media,
+                                current_time, system_status,
                                 get_agenda, next_event, find_events, create_event, update_event, delete_event,
                                 unread_summary, search_mail,
                                 find_file, draft_email, update_draft, show_draft, delete_draft, send_draft,
                                 get_send_status,
                                 find_contact, list_contacts, add_contact, add_sender_to_contacts, connect_google,
-                                convert_currency, convert_units, calculate, time_in,*load_mcp_tools()]]
+                                convert_currency, convert_units, calculate, time_in]]
+# (the MCP servers' tools are added when the servers are ready: see make_chat)
 
 GROQ_KEY_NAMES = [n for n in ["GROQ_API_KEY"] + [f"GROQ_API_KEY_{i}" for i in range(2, 10)]
                   if os.environ.get(n)]
@@ -294,6 +307,13 @@ class Chat:
         self.retry_groq_at = 0.0
         self.last_model = MODEL
         self.gemini = self._new_gemini_chat()
+
+    def add_tools(self, tools: list):
+        """Tools that become available after the start: the MCP servers'."""
+        tools = [show_tool(t) for t in tools]
+        self.tools = self.tools + tools
+        self.groq_by_name = {**self.groq_by_name, **{t.__name__: _groq_tool(t) for t in tools}}
+        self.tools_by_name = {**self.tools_by_name, **{t.__name__: t for t in tools}}
 
     # ---- which tools a request carries (see core/tool_groups.py)
     def _start_request(self, text: str):
@@ -571,6 +591,8 @@ class Chat:
         sent nothing. Once a tool has run the request stays with Groq, so nothing is done twice."""
         if not GROQ_FIRST or time.time() < self.retry_groq_at:
             return None
+        if "computer" in self.groups:
+            return None          # what's on the screen is too long for Groq's tokens per minute
         try:
             reply = self._ask_groq(text, backup=True)
         except GroqError as e:
@@ -762,9 +784,13 @@ class Chat:
             messages.extend(tool_results)             
 def make_chat(voice: bool = False, briefing_tool: bool = True) -> Chat:
     """briefing_tool=False is for the chat that writes the briefing, so it can't call itself."""
+    models = [m.split("/")[-1] for m in ((FALLBACK_MODEL, MODEL) if GROQ_FIRST else (MODEL, FALLBACK_MODEL))]
     system = SYSTEM_TEMPLATE.format(date=date.today().isoformat(), name=CONFIG.get("name", "the user"),
-                                    city=CONFIG.get("city", "their city"))
+                                    city=CONFIG.get("city", "their city"),
+                                    models=f"the model {models[0]}, with {models[1]} as backup")
     if voice:
         system += VOICE_RULES
     tools = TOOLS if briefing_tool else [t for t in TOOLS if t.__name__ != "get_briefing"]
-    return Chat(system, tools)
+    chat = Chat(system, tools)
+    load_mcp_in_background(chat.add_tools)
+    return chat

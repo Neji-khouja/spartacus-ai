@@ -34,8 +34,10 @@ GROUPS = {
     "reminders": (r"remind|timer|alarm|wake me|countdown|in \d+ (minutes?|hours?)",
                   ["set_timer", "set_reminder", "list_reminders", "update_reminder", "cancel_reminder"]),
     "pc": (r"\bopen|launch|\bstart\b|volume|mute|louder|quieter|softer|pause|\bplay\b|resume|skip|"
-           r"next song|previous|battery|memory|browser|website|\bsite\b|on google|show me|\.com\b",
-           ["open_app", "open_site", "search_browser", "media", "system_status", "current_time"]),
+           r"next song|previous|battery|memory|browser|website|\bsite\b|google|show me|\.com\b|youtube|"
+           r"\bsongs?\b|music|playlist|\bvideos?\b|\bwatch\b|listen to|spotify|linkedin|\bmaps?\b|amazon|wikipedia",
+           ["open_app", "open_site", "search_browser", "search_site", "play_youtube", "media", "system_status",
+            "current_time"]),
     "weather": (r"weather|forecast|rain|umbrella|temperature|degrees|sunny|cloud|wind|snow|storm|"
                 r"\bhot\b|\bcold\b|\bwarm\b|humid|jacket|what should i wear",
                 ["get_weather"]),
@@ -45,7 +47,8 @@ GROUPS = {
     # the MCP servers' tools (config.yaml): long descriptions, so only when asked for
     "computer": (r"\bclick|\btype\b|\bscroll|\bscreen\b|\bwindows?\b|\bpress\b|shortcut|\bmouse\b|keyboard|"
                  r"\bdesktop\b|\bapps?\b|\bclose\b|minimi[sz]e|maximi[sz]e|switch to|"
-                 r"on my (computer|pc|laptop)|what do you see|look at (my|the)",
+                 r"\b(my|the|your) (computer|pc|laptop)\b|screenshot|\bcmd\b|command (line|prompt)|terminal|"
+                 r"what do you see|look at (my|the)",
                  ["windows__App", "windows__Snapshot", "windows__Click", "windows__Type", "windows__Scroll",
                   "windows__Shortcut", "windows__Wait", "windows__WaitFor"]),
     "web": (r"https?:|www\.|\b[\w-]+\.(com|org|net|io|tn|fr|gov|edu|ai|dev|co|me|info)\b|\burl\b|\blinks?\b|"

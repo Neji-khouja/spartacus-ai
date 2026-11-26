@@ -23,6 +23,11 @@ NO = re.compile(r"^\W*(no|nope|nah|don't|do not|cancel|stop|never ?mind|not now)
                 r"(\W+(don't|do not|send it|do it|thanks|thank you|please|not now|wait))*\W*$", re.I)
 
 
+def request() -> str:
+    """What the user said this turn."""
+    return _text
+
+
 def new_turn(text: str):
     global _turn, _text
 
@@ -63,14 +68,11 @@ def gate(key: str, summary: str):
         # A new confirmation is required.
         _pending[key] = (_turn, now)
 
+        # the model reads whatever it's given aloud: the one thing to say comes first, on its own
         return {
             "needs_confirmation": True,
-            "summary": summary,
-            "message": (
-                "Read the summary to the user word for word and ask for explicit confirmation. "
-                "Nothing has been done yet. Do not call this tool again until "
-                "the user has answered."
-            )
+            "ask_the_user": f"{summary.rstrip('.')}. Shall I go ahead?",
+            "nothing_done_yet": True,
         }
 
 _grants: dict = {}               

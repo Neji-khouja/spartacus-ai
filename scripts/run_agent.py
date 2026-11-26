@@ -14,10 +14,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOGS = ROOT / "logs"
 PIDFILE = LOGS / "spartacus.pid"
+ENDED_BY_WINDOWS = 0x40010004         # exit code when Windows shuts down or you sign out: not a crash
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # the live microphone meter redraws itself many times a second: it is useless in a file
-METER = re.compile(r"\[mic\]\s*[-|]+\s*[\d.]+\s*\(speech > [\d.]+\)\s*"
+METER = re.compile(r"\[mic\]\s*[-#|]+\s*[\d.]+\s*\(speech > [\d.]+\)\s*"
                    r"(?:voice\s+\d+%\s+(?:waiting for speech|speaking)|wake\s+[\d.]+/[\d.]+\s+boost\s+x[\d.]+)?\s*")
 
 def clean_segment(seg: str) -> str:
@@ -101,6 +102,9 @@ def main():
             code = child.wait()
             if code == 0:
                 log.info("--- stopped normally")
+                return
+            if code == ENDED_BY_WINDOWS:
+                log.info("--- stopped by Windows (shutdown or sign-out)")
                 return
             now = time.time()
             crashes = [c for c in crashes if now - c < 60] + [now]

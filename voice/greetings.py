@@ -40,6 +40,7 @@ class Greeter:
         self.name, self.voice, self.on_start = name, voice, on_start
         self._recent = deque(maxlen=6)          # parts used lately, so they don't come back soon
         self._next = None                        # (part of day, text, audio) ready to play
+        self._neutral = None                     # (text, audio) that fits any time of day
         self._thread = None
         self._short = False
 
@@ -60,6 +61,9 @@ class Greeter:
         part = _part_of_day(now.hour)
         text = self._choose(ACKS).format(name=self.name) if short else self._pick(part, now)
         self._next = (part, text, _synthesize(text, self.voice))
+        if self._neutral is None:
+            text = f"Yes, {self.name}?"
+            self._neutral = (text, _synthesize(text, self.voice))
 
     def prepare(self, short: bool = False):
         """Start synthesizing the next welcome in the background. short: a quick "Yes?" kind instead."""
@@ -71,9 +75,11 @@ class Greeter:
         """Speak the prepared welcome (blocks until it has finished playing)."""
         if self._thread:
             self._thread.join()
-        if not self._next or self._next[0] != _part_of_day(datetime.now().hour):
-            self._make(self._short)              # nothing ready, or it was made for another time of day
-        _, text, audio = self._next
+        if not self._next:
+            self._make(self._short)
+        part, text, audio = self._next
+        if part != _part_of_day(datetime.now().hour):
+            text, audio = self._neutral          # "Good morning" made hours ago: don't wait for a new one
         self._next = None
         self._play(text, audio)
 

@@ -1,4 +1,5 @@
 import os
+import time
 from collections import deque
 
 import numpy as np
@@ -6,7 +7,7 @@ import sounddevice as sd
 import openwakeword
 from openwakeword.model import Model
 
-from voice import meter
+from voice import devices, meter
 from voice.listen import speech_threshold
 
 from core.config import CONFIG, ROOT
@@ -42,6 +43,19 @@ def _get_model():
     return _model
 
 def wait_for_wakeword(threshold: float = WAKE_THRESHOLD, show_scores: bool = True) -> tuple[float, float]:
+    """See _listen. If the microphone goes away (headphones unplugged, driver restarted), keep looking for it."""
+    lost = False
+    while True:
+        try:
+            return _listen(threshold, show_scores)
+        except sd.PortAudioError as e:
+            if not lost:
+                meter.log(f"  [mic] lost, looking for it again ({str(e)[:90]})")
+            lost = True
+            time.sleep(3)
+            devices.reset()
+
+def _listen(threshold: float, show_scores: bool) -> tuple[float, float]:
     """Block until the wake word is heard, showing a live mic meter meanwhile.
     The mic is boosted automatically (up to MAX_GAIN) when recent speech has been quiet, and the
     voice detector stops noise like a fan or music from triggering it.

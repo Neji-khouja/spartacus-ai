@@ -10,7 +10,7 @@ import re
 import threading
 
 from core.net import groq_http
-from voice import meter
+from voice import devices, meter
 
 def _dedupe(text: str) -> str:
     """Whisper sometimes repeats what you said, one sentence or the whole thing ("A. B. A. B.").
@@ -45,6 +45,9 @@ except ImportError:                     # macOS / Linux
             return True
         return False
 
+# what the last recording held, so the caller can tell noise from words it didn't catch
+last = {"speech_seconds": 0.0, "noise": False}
+
 MIN_THRESHOLD = 0.003      # below this it's the mic's own hiss
 
 def speech_threshold(noise: float, voice: float | None = None) -> float:
@@ -65,7 +68,19 @@ def _get_vad():
         _vad = VAD()
     return _vad
 
-def record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, start_timeout=None,
+def record(*args, **kwargs):
+    """See _record. If the microphone went away, look for it again once."""
+    try:
+        return _record(*args, **kwargs)
+    except sd.PortAudioError as e:
+        meter.log(f"  [mic] lost, trying again ({str(e)[:90]})")
+        devices.reset()
+    try:
+        return _record(*args, **kwargs)
+    except sd.PortAudioError:
+        return None
+
+def _record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, start_timeout=None,
            show_level=True):
     """Record from the mic: wait for speech, stop after a pause or when Enter is pressed.
     A block counts as speech only if it's louder than threshold AND the voice detector says it's a
@@ -117,6 +132,7 @@ def record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, 
     if not frames or spoken < min_speech:
         meter.log(f"  (nothing recorded: {why})")
         return None
+    last["speech_seconds"] = spoken
     return np.concatenate(frames).flatten()
 
 # words Whisper gets wrong without a hint ("Sousse" came out as "Suisse", "harissa" as "hergma")
@@ -139,6 +155,7 @@ def _warm_connection():
         pass
 
 def transcribe(audio, language="en") -> str:
+    last["noise"] = False
     buf = io.BytesIO()
     # Opus: about 10 times smaller than WAV with the same transcript. On a slow upload that's seconds
     sf.write(buf, audio, RATE, format="OGG", subtype="OPUS")
@@ -173,4 +190,5 @@ def _drop_hallucinations(text: str) -> str:
             if re.search(r"\w", s) and not HALLUCINATIONS.search(s)]
     if len(" ".join(kept)) < len(text.strip()):
         print(f"  (ignored what Whisper made up from noise: {text.strip()!r})", flush=True)
+        last["noise"] = not kept
     return " ".join(kept)
