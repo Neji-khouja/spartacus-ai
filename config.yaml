@@ -6,7 +6,7 @@ wake_phrase: hey spartacus
 wake_threshold: 0.35        # lower: it hears you more easily, but wakes by mistake more often
 wake_verifier: models/hey_spartacus_v2_verifier.pkl
 wake_verifier_threshold: 0.3
-interrupt_threshold: 0.15   # saying the wake word while it talks stops it: raise it if it stops by itself
+interrupt_threshold: 0.1    # saying the wake word while it talks stops it: raise it if it stops by itself
 apps:
   spotify: "spotify:"
   chrome: "chrome"
@@ -50,3 +50,7 @@ mcp_servers:
     args: ["mcp-server-fetch"]
     allow: [fetch]          # only these tools are exposed
     confirm: []             # tools here also need your spoken yes
+
+meeting_alert_minutes: 15      # 0 turns the heads-up off
+morning_briefing: true
+briefing_offer_hours: [5, 12]  

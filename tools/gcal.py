@@ -1,9 +1,12 @@
 import difflib
 import re
+import time
 from datetime import datetime, timedelta
 import dateparser
 from core import confirm
 from core.google import service, GoogleNotReady
+
+_ASKED: dict = {}      # confirmation key -> (start time read out, when it was asked)
 
 def _fmt(ev: dict) -> dict:
     s = ev["start"]
@@ -60,11 +63,19 @@ def create_event(title: str, when: str, duration_minutes: int = 60) -> dict:
     if start < datetime.now().astimezone():
         return {"error": "That time has already passed. Ask for a future time."}
     minutes = max(5, min(int(duration_minutes), 720))
+    # the key is your words, not the time: "in 20 minutes" gives a new time at each call, so the yes never
+    # matched the question. The time you said yes to is the one read out with the question.
+    key = f"event:{title.strip().lower()}|{when.strip().lower()}|{minutes}"
+    asked = _ASKED.get(key)
+    if asked and time.time() - asked[1] < confirm.EXPIRES and asked[0] > datetime.now().astimezone():
+        start = asked[0]
     end = start + timedelta(minutes=minutes)
     summary = f"{title} on {start.strftime('%A %d %B at %H:%M')} for {minutes} minutes"
-    held = confirm.gate(f"event:{title}|{start.isoformat()}|{minutes}", summary)
+    held = confirm.gate(key, summary)
     if held:
+        _ASKED[key] = (start, time.time())
         return held
+    _ASKED.pop(key, None)
     try:
         ev = service("calendar", "v3").events().insert(calendarId="primary", body={
             "summary": title, "start": {"dateTime": start.isoformat()}, "end": {"dateTime": end.isoformat()}}).execute()

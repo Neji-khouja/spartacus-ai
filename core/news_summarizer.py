@@ -11,6 +11,7 @@ import os
 import httpx
 from google.genai import errors
 from groq import Groq
+from pydantic import BaseModel
 
 from core.gemini_client import client, MODEL, types
 from core.net import groq_http
@@ -185,7 +186,7 @@ def _generate(prompt: str, **config):
         raise
 
 
-def _numbers_from_groq(prompt: str) -> list:
+def _json_from_groq(prompt: str) -> list:
     key = os.environ.get("GROQ_API_KEY_2") or os.environ["GROQ_API_KEY"]
     reply = Groq(api_key=key, max_retries=0, timeout=15, http_client=groq_http).chat.completions.create(
         model=REPEAT_BACKUP, messages=[{"role": "user", "content": prompt + " Reply with the JSON array only."}],
@@ -193,41 +194,60 @@ def _numbers_from_groq(prompt: str) -> list:
     return json.loads(reply[reply.find("["):reply.rfind("]") + 1] or "[]")
 
 
+class _Repeat(BaseModel):
+    n: int
+    event: str
+    same_as: str
+
+
 def drop_repeats(said: list[str], stories: list[dict]) -> list[dict]:
     """Remove stories about the same event as one already said in this briefing, or as an
     earlier story in the list. Two articles on one event are worded differently and score only 0.5-0.8 as
     vectors, so no similarity cutoff can tell them from two stories about the same company: a model
     has to judge it. One short request, with summaries (a headline like "Fears over the AI boom haven't
-    gone away" doesn't say what it's about). Gemini first, Groq's small model if Gemini is down; if both
-    fail, the stories are returned unchanged."""
+    gone away" doesn't say what it's about). The model names each story's event and the story it repeats:
+    asked only for numbers, it dropped stories that merely shared a name (two Musk stories as repeats of
+    "SpaceX debris"). Gemini first, Groq's small model if Gemini is down; if both fail, the stories are
+    returned unchanged."""
     if len(stories) < 2 and not said:
         return stories
     prompt = (
         "A news briefing has already said these stories:\n"
-        + json.dumps(said, ensure_ascii=False)
+        + "\n".join(f"S{i}: {clean_text(t)[:300]}" for i, t in enumerate(said))
         + "\n\nCandidate stories, numbered:\n"
         + "\n".join(f"{i}: {clean_text(s.get('title', ''))} -- {clean_text(s.get('summary', ''))[:200]}"
                     for i, s in enumerate(stories))
-        + "\n\nReturn a JSON array with the numbers of the candidates to REMOVE: those about the SAME event "
-          "or development as an already-said story, or as an earlier candidate in the list. A different "
-          "angle on the same event counts as the same event: reactions to it, investigations of it, its "
-          "effect on a company's shares, or an opinion piece about it. Two stories about the same company, "
-          "person, country or topic but different events are NOT repeats. When in doubt, keep the story. "
-          "Return [] if there are none."
+        + "\n\nFor every candidate, give n (its number), event (the one thing that happened, in a few words) "
+          "and same_as: the S number of an already-said story, or the number of an EARLIER candidate, that "
+          "reports that same event; \"\" if none does. The same event is the same announcement, decision, "
+          "incident or result; a reaction to it, an investigation of it, its effect on a company's shares or "
+          "anyone's holdings, or an opinion piece about it counts too. Sharing a company, person, country or topic is not enough: 'Apple launches a new iPhone' and "
+          "'Apple is fined by the EU' are different events. When in doubt, \"\"."
     )
     try:
-        # the schema matters: without it the numbers sometimes come back as text ("1")
-        numbers = _parse_response(_generate(prompt, temperature=0, response_mime_type="application/json",
-                                            response_schema=list[int]).text)
+        items = _parse_response(_generate(prompt, temperature=0, response_mime_type="application/json",
+                                          response_schema=list[_Repeat]).text)
     except Exception:
         try:
-            numbers = _numbers_from_groq(prompt)
+            items = _json_from_groq(prompt)
         except Exception as e:
             print(f"  [briefing] repeat check skipped ({type(e).__name__})", flush=True)
             return stories
-    remove = {int(n) for n in numbers if str(n).strip().isdigit()} & set(range(len(stories)))
+    remove = {}                                 # candidate number -> the story it repeats
+    for item in items:
+        try:
+            n, same = int(item["n"]), str(item.get("same_as") or "").strip().upper()
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if not 0 <= n < len(stories):
+            continue
+        if same.startswith("S") and same[1:].isdigit() and int(same[1:]) < len(said):
+            remove[n] = said[int(same[1:])]
+        elif same.isdigit() and int(same) < n:
+            remove[n] = stories[int(same)].get("title", "")
     for n in sorted(remove):
-        print(f"  [briefing] skipped repeat: {stories[n].get('title', '')[:70]}", flush=True)
+        print(f"  [briefing] skipped repeat: {stories[n].get('title', '')[:70]} "
+              f"(same as: {clean_text(remove[n])[:60]})", flush=True)
     return [s for i, s in enumerate(stories) if i not in remove]
 
 

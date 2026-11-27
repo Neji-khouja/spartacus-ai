@@ -250,9 +250,9 @@ def _ready(d: dict) -> dict:
     summary = _summary(d)
     _SUMMARY[d["id"]] = summary
     confirm.gate(f"send:{d['id']}", summary)
-    return {"draft_id": d["id"], "summary": summary, "body": d["body"],
-            "next": "Read the summary to the user word for word, including the address, and ask if you "
-                    "should send it. For changes, call update_draft."}
+    # the model reads whatever it's given aloud: the question comes first, on its own
+    return {"draft_id": d["id"], "ask_the_user": f"{summary}. Shall I send it?", "body": d["body"],
+            "to_change_it": "update_draft"}
 
 
 def _names(attachments: str) -> list:

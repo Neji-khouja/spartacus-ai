@@ -76,9 +76,12 @@ def _parse_when(when: str):
 
 
 def _match(rows, match: str):
+    """The pending items `match` points to: words of their text, or 'timer' / 'reminder' ('the timer').
+    If nothing fits and only one item is pending, that one ('remove the twenty minutes' for an unnamed timer)."""
     m = match.lower().strip()
-    return [r for r in rows if m and (m in r[1].lower() or m == r[2])] or \
-           ([rows[0]] if len(rows) == 1 and not m else [])
+    found = [r for r in rows if m and r[1] and m in r[1].lower()]
+    found = found or [r for r in rows if m and r[2] in m]
+    return found or (rows[:1] if len(rows) == 1 else [])
 
 
 def update_reminder(match: str, when: str) -> dict:
@@ -102,8 +105,8 @@ def update_reminder(match: str, when: str) -> dict:
 
 
 def cancel_reminder(match: str) -> dict:
-    """Cancel a pending timer or reminder. Pass a few words of its text. Needs the user's spoken yes:
-    the first call returns a summary to read out."""
+    """Cancel a pending timer or reminder. Pass a few words of its text, or 'timer' for an unnamed timer.
+    Needs the user's spoken yes: the first call returns a summary to read out."""
     c = _conn()
     rows = c.execute("SELECT id, text, kind, due FROM reminders WHERE status='pending'").fetchall()
     found = _match(rows, match)

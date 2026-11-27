@@ -2,9 +2,11 @@
 (https://huggingface.co/spaces/pompiluis/tunisian-legal-rag). Its key goes in .env as LEGAL_API_KEY.
 Two modes, as on the Space's page: agent (checks every point against its article, slower) and fast."""
 import os
+import re
 import threading
 import time
 
+from core import confirm
 from core.config import CONFIG
 
 SPACE = CONFIG.get("legal_space", "pompiluis/tunisian-legal-rag")
@@ -15,6 +17,9 @@ MODE = CONFIG.get("legal_mode", "agent")
 TIMEOUT = 150                  # seconds: a Space that was asleep takes a minute or two to wake up
 FOLLOW_UP_MINUTES = 10
 STEP_GAP = 4                   # seconds between two spoken steps
+# the mode comes from your own words, not the model's guess
+FAST = re.compile(r"\b(fast|rapide|quick (answer|mode|search))\b", re.I)
+CAREFUL = re.compile(r"\b(agent|careful(ly)?|double.check(ed)?)\b", re.I)
 
 STARTS = {"agent": "I'll check the legal texts carefully. This can take a minute.",
           "fast": "Quick search in the legal texts."}
@@ -30,7 +35,7 @@ STEPS = {"condense": "Taking our conversation into account.",
 
 _client = None
 _lock = threading.Lock()
-_last = {"conversation": "", "at": 0.0}
+_last = {"conversation": "", "at": 0.0, "mode": MODE}
 
 
 def _space():
@@ -50,19 +55,22 @@ def _tell(line: str):
     _status("step", line)
 
 
-def ask_legal(question: str, mode: str = "", follow_up: bool = False) -> dict:
+def ask_legal(question: str, follow_up: bool = False) -> dict:
     """Answer a question about Tunisian law (codes, articles, rights, contracts, procedures) from the
-    legal document database. Pass the user's question in full. mode: 'agent' (checks every point against
-    its article, slower) or 'fast' (one quick search, not checked, remembers no earlier question); leave it
-    empty unless the user asks for one. follow_up: true when it continues the previous legal question
-    ('and the attempt?'), so that question is remembered. Give the answer in two or three spoken sentences,
-    name the law and article it comes from, and say once that this is general information, not legal
-    advice. After a fast answer, say it wasn't double-checked."""
+    legal document database, which checks every point against its article (or, when the user asks for
+    fast mode, does one quick search it doesn't check). Pass the user's question in full: fast mode
+    remembers no earlier question. follow_up: true when it continues the previous legal question ('and the
+    attempt?'), so that question is remembered. Say its answer in two or three spoken sentences without
+    changing or adding any number, article or condition, name the law and article it comes from, and say
+    once that this is general information, not legal advice. After a fast answer, say it wasn't
+    double-checked."""
     global _client
     if not os.environ.get("LEGAL_API_KEY", "").strip():
         return {"error": "The legal assistant has no key yet: add LEGAL_API_KEY to the .env file."}
-    mode = "fast" if (mode or MODE).strip().lower() == "fast" else "agent"
+    said = confirm.request()
     recent = time.time() - _last["at"] < FOLLOW_UP_MINUTES * 60
+    mode = ("fast" if FAST.search(said) else "agent" if CAREFUL.search(said)
+            else _last["mode"] if recent else "fast" if MODE == "fast" else "agent")
     conversation = _last["conversation"] if follow_up and recent else ""
     _tell(STARTS[mode])
     told, waiting, seen, said = time.time(), None, 0, ""
@@ -94,8 +102,11 @@ def ask_legal(question: str, mode: str = "", follow_up: bool = False) -> dict:
         if reply.get("error") == "unauthorized":
             return {"error": "The legal assistant refused the key: check LEGAL_API_KEY in the .env file."}
         return {"error": f"The legal assistant failed: {reply.get('error') or 'unknown error'}"}
-    _last.update(conversation=reply.get("conversation_id") or conversation, at=time.time())
+    _last.update(conversation=reply.get("conversation_id") or conversation, at=time.time(), mode=mode)
     answer = {"status": reply.get("status"), "answer": reply.get("speech") or reply.get("answer") or ""}
+    # what the Space said, to compare with what is said aloud
+    print(f"  [legal] the Space's answer ({mode}, {answer['status']}): {answer['answer']} "
+          f"| {', '.join(s.get('label', '') for s in reply.get('sources') or [])}", flush=True)
     if reply.get("sources"):
         answer["sources"] = reply["sources"][:3]
     if reply.get("warnings"):

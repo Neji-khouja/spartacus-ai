@@ -9,18 +9,15 @@ import sounddevice as sd
 from voice.speak import Speaker, clean, warm_up, open_output, _get_pipeline, DEVICE
 from core.agent import make_chat, set_status_handler
 from core import embeddings
-from core.briefing import stream_briefing, briefing_path, SOURCES_HEADING
+from core.briefing import stream_briefing, briefing_path
 from voice.listen import record, transcribe, speech_threshold, last as last_recording
 from voice.wakeword import wait_for_wakeword, heard_while_speaking, WAKE_PHRASE
 from voice.greetings import Greeter
 from core.config import CONFIG
 from tools import reminders
-from core import google, confirm
+from core import google, confirm, proactive, telegram_bot
 from voice import devices, meter
 from ui import orb_signal
-
-# "give me my briefing", "brief me": read out directly. The whole sentence has to ask for it, so "I don't want
-# the briefing anymore" or "check my mail, then the briefing" goes to the chat.
 BRIEFING_REQUEST = re.compile(
     r"^\W*((hey|hi|hello|ok(ay)?|good (morning|afternoon|evening)|please|so|now|yes|alright|spartacus)\W+)*"
     r"((can|could|would|will) (you|i) (please )?|i('d| would)? (want|like|need)( you)?( to)? |let me |let['’]s |"
@@ -69,6 +66,8 @@ FILLERS = {"web_search": ["Let me look that up.", "Searching now.", "One moment,
             "fetch__fetch": ["Let me read that page."],
             "windows__Snapshot": ["Looking at the screen."],
             "windows__App": ["Opening it."],}
+# where speaking stops: "Sources" on its own line (the briefing) or "Sources: ..." in an answer
+SOURCES = re.compile(r"^\W*Sources?\s*(:|$)", re.M | re.I)
 STILL_WORKING = ["Still looking.", "Still on it.", "Almost there."]
 STATUS_GAP = 12                # seconds between two status lines, so it doesn't chatter
 MIN_WAIT_TO_SAY = 5            # a rate-limit wait shorter than this isn't worth announcing
@@ -104,12 +103,17 @@ def show_sentence(sentence):
         )
 _announcing = None                   # the Speaker of the reminder being said, so the wake word can stop it
 
+speak_lock = threading.Lock()        
+
 def say_now(text):
     global _announcing
-    speaker = _announcing = Speaker(on_start=show_sentence)
-    speaker.say(text)
-    speaker.finish()
-    _announcing = None
+    with speak_lock:
+        speaker = _announcing = Speaker(on_start=show_sentence)
+        speaker.say(text)
+        speaker.finish()
+        _announcing = None
+        if not busy.is_set():
+            orb_signal.send("idle")
 
 def stop_on_wakeword(speaker, done):
     """Runs while an answer is being prepared and spoken: saying the wake word silences it."""
@@ -127,11 +131,26 @@ alert_lock = threading.Lock()
 def alert(items):
     """Called from the reminder thread whenever a timer or reminder comes due."""
     print("[reminder]", reminders.announcement(items), flush=True)
+    telegram_bot.notify(reminders.announcement(items))          # also to the phone
     with alert_lock:
         if busy.is_set():
             held_alerts.extend(items)
             return
     say_now(reminders.announcement(items))
+
+held_meetings = []                   
+
+def alert_meeting(item):
+    """Called from the calendar thread when an event is about to start."""
+    line = proactive.meeting_line(item)
+    print("[meeting]", line, flush=True)
+    telegram_bot.notify(line)                                    # also to the phone
+    with alert_lock:
+        if busy.is_set():
+            held_meetings.append(item)
+            return
+    if line:
+        say_now(line)
 
 def stream_and_speak(pieces):
     """Speak each sentence as soon as it's generated, printing it as it starts playing, and stop
@@ -179,7 +198,7 @@ def stream_and_speak(pieces):
         if re.search(r"(^|\n)\s*\d+[.)]$", sentence.strip()):
             carry = sentence + " "       # a list number like "2." belongs with the sentence after it
             return
-        m = SOURCES_HEADING.search(sentence)
+        m = SOURCES.search(sentence)
         if m:
             sentence, speaking = sentence[:m.start()], False
         sentence = clean(sentence)       # before splitting: "(source 1, 2)" can't be recognised in halves
@@ -264,8 +283,13 @@ def conversation(chat, greeter, since_last: float):
         with alert_lock:
             busy.clear()
             items, held_alerts[:] = list(held_alerts), []
+            meetings, held_meetings[:] = list(held_meetings), []
         if items:
             say_now(reminders.announcement(items))
+        for m in meetings:
+            line = proactive.meeting_line(m)         # worked out now: "in 9 minutes", or nothing if it's long past
+            if line:
+                say_now(line)
 
 def _conversation(chat, greeter, since_last: float):
     """Wait for the wake word, then answer requests until you stop talking for FOLLOW_UP_SECONDS
@@ -284,6 +308,10 @@ def _conversation(chat, greeter, since_last: float):
     print(f"listening... (pause or press Enter to send)  [background noise {noise:.3f}, "
           f"your voice {voice:.3f}, speech threshold {threshold:.3f}]")
     follow_up = False
+    offered = proactive.should_offer_briefing()      # True once a day, on the first wake-up of the morning
+    if offered:
+        say_now("Want your briefing?")
+        follow_up = True                             # no answer: back to waiting after a few seconds, quietly
     failures = 0                            # transcriptions in a row that failed or came back empty
     noises = 0                              # recordings in a row that were only noise
     while True:
@@ -328,6 +356,15 @@ def _conversation(chat, greeter, since_last: float):
         text, t1 = rest_of_sentence(text, threshold, t1)
         t2 = max(t2, t1)
         print("you:", text)
+        if offered:                         # the answer to "Want your briefing?"
+            offered = False
+            reply = proactive.offer_reply(text)
+            if reply == "yes":
+                text = "Give me my briefing."
+            elif reply == "no":
+                say_now("Okay.")
+                follow_up = True
+                continue
         if STOP_REQUEST.match(text):
             return                          # stop means stop: no goodbye
         if END_CONVERSATION.match(text):
@@ -353,6 +390,8 @@ if __name__ == "__main__":
     if missed:
         say_now(reminders.announcement(missed, missed=True))
     reminders.start_watcher(alert)
+    proactive.start_meeting_watcher(alert_meeting)
+    telegram_bot.start(lambda: make_chat(voice=False), busy.is_set)
     last_end = 0.0                          # when the last conversation ended (0: none yet)
     try:
         while True:
