@@ -1,0 +1,17 @@
+fastapi
+uvicorn
+httpx
+groq
+google-genai
+google-cloud-firestore
+google-api-python-client
+google-auth
+google-auth-oauthlib
+pyyaml
+python-dotenv
+dateparser
+requests
+gradio_client
+tavily-python
+# Add whatever else `python -m cloud.check_tools` says is missing (one line per package).
+yfinance

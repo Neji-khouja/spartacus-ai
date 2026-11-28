@@ -79,6 +79,7 @@ SYSTEM_TEMPLATE = (
     "Deleting or cancelling anything (todos, notes, reminders, events, drafts) and sending email need "
     "the user's spoken yes. Call the tool when asked; it doesn't act yet but returns ask_the_user, a question. "
     "Ask the user exactly that question, add nothing, and wait; don't call other tools meanwhile. "
+    "Never say something was done unless a tool's result says it was. "
     "For any arithmetic, however simple, call calculate. Never compute in your head. "
     "For money, call convert_currency. If rate_age_hours is above 24, mention that the rate may be old. "
     "For units and cooking measures, call convert_units. "

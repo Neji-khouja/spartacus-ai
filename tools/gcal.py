@@ -65,7 +65,8 @@ def create_event(title: str, when: str, duration_minutes: int = 60) -> dict:
     minutes = max(5, min(int(duration_minutes), 720))
     # the key is your words, not the time: "in 20 minutes" gives a new time at each call, so the yes never
     # matched the question. The time you said yes to is the one read out with the question.
-    key = f"event:{title.strip().lower()}|{when.strip().lower()}|{minutes}"
+    # the words with spaces and punctuation dropped: "10 AM" the first time and "10am" after the yes are the same
+    key = f"event:{re.sub(r'[^a-z0-9]', '', title.lower())}|{re.sub(r'[^a-z0-9]', '', when.lower())}|{minutes}"
     asked = _ASKED.get(key)
     if asked and time.time() - asked[1] < confirm.EXPIRES and asked[0] > datetime.now().astimezone():
         start = asked[0]

@@ -117,6 +117,9 @@ def _loop(make_chat, is_busy):
 
 def start(make_chat, is_busy=lambda: False):
     """Run the bot in a background thread. make_chat() builds its own conversation (separate from the voice one)."""
+    if os.environ.get("TELEGRAM_POLLING", "1") == "0":
+        print("  [telegram] polling off: the cloud copy answers messages", flush=True)
+        return
     if not enabled():
         return None
     t = threading.Thread(target=_loop, args=(make_chat, is_busy), daemon=True, name="telegram")
