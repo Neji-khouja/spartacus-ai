@@ -10,7 +10,8 @@ from voice.speak import Speaker, clean, warm_up, open_output, _get_pipeline, DEV
 from core.agent import make_chat, set_status_handler
 from core import embeddings
 from core.briefing import stream_briefing, briefing_path
-from voice.listen import record, transcribe, speech_threshold, last as last_recording
+from voice.listen import record, transcribe, speech_threshold, talking, last as last_recording
+from voice import wakeword
 from voice.wakeword import wait_for_wakeword, heard_while_speaking, WAKE_PHRASE
 from voice.greetings import Greeter
 from core.config import CONFIG
@@ -303,11 +304,18 @@ def _conversation(chat, greeter, since_last: float):
     print(flush=True)
     busy.set()
     orb_signal.send("listening")
-    greeter.greet()
     threshold = speech_threshold(noise, voice)
+    # "hey spartacus, what's the weather" in one go: no greeting over your words, and they're kept
+    lead_in = wakeword.after_wake[2560:]           # without the first 0.16s: the end of the wake word
+    if talking(lead_in, threshold):
+        print("(you went straight on after the wake word: no greeting)")
+    else:
+        lead_in = None
+        greeter.greet()
     print(f"listening... (pause or press Enter to send)  [background noise {noise:.3f}, "
           f"your voice {voice:.3f}, speech threshold {threshold:.3f}]")
     follow_up = False
+    first_words = True
     offered = proactive.should_offer_briefing()      # True once a day, on the first wake-up of the morning
     if offered:
         say_now("Want your briefing?")
@@ -318,7 +326,8 @@ def _conversation(chat, greeter, since_last: float):
         orb_signal.send("listening")
         warm_up()                           # the voice is ready by the time you've finished talking
         audio = record(threshold=threshold, silence_seconds=SILENCE_SECONDS,
-                       start_timeout=FOLLOW_UP_SECONDS if follow_up else None)
+                       start_timeout=FOLLOW_UP_SECONDS if follow_up else None, lead_in=lead_in)
+        lead_in = None
         t1 = time.time()                    # record time isn't counted: that's you talking
         if audio is not None:
             orb_signal.send("thinking")     # until the first sentence of the answer starts playing
@@ -365,6 +374,14 @@ def _conversation(chat, greeter, since_last: float):
                 say_now("Okay.")
                 follow_up = True
                 continue
+        if first_words and END_CONVERSATION.match(text) and last_recording["speech_seconds"] < 1.5:
+            # right after the wake word, a lone "Thanks." or "Bye." is what Whisper makes of a question
+            # it only heard the end of: ask again instead of ending the conversation
+            first_words = False
+            say_now("Sorry, I didn't catch that. Could you say it again?")
+            follow_up = True
+            continue
+        first_words = False
         if STOP_REQUEST.match(text):
             return                          # stop means stop: no goodbye
         if END_CONVERSATION.match(text):

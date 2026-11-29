@@ -3,6 +3,7 @@
 Two modes, as on the Space's page: agent (checks every point against its article, slower) and fast."""
 import os
 import re
+import sys
 import threading
 import time
 
@@ -48,11 +49,17 @@ def _space():
         return _client
 
 
+def _voice():
+    """The voice assistant's agent while it is speaking an answer; None on Telegram and in the cloud copy."""
+    agent = sys.modules.get("core.agent")           # not imported here: core.agent imports this file
+    return agent if agent and getattr(agent, "_status_handler", None) else None
+
+
 def _tell(line: str):
     """Say what's happening now (the voice assistant speaks it while it isn't answering yet)."""
     print(f"  [legal] {line}", flush=True)
-    from core.agent import _status          # here, not at the top: core.agent imports this file
-    _status("step", line)
+    if _voice():
+        _voice()._status("step", line)
 
 
 def ask_legal(question: str, follow_up: bool = False) -> dict:
@@ -60,10 +67,7 @@ def ask_legal(question: str, follow_up: bool = False) -> dict:
     legal document database, which checks every point against its article (or, when the user asks for
     fast mode, does one quick search it doesn't check). Pass the user's question in full: fast mode
     remembers no earlier question. follow_up: true when it continues the previous legal question ('and the
-    attempt?'), so that question is remembered. Say its answer in two or three spoken sentences without
-    changing or adding any number, article or condition, name the law and article it comes from, and say
-    once that this is general information, not legal advice. After a fast answer, say it wasn't
-    double-checked."""
+    attempt?'), so that question is remembered. Its answer goes to the user as it is."""
     global _client
     if not os.environ.get("LEGAL_API_KEY", "").strip():
         return {"error": "The legal assistant has no key yet: add LEGAL_API_KEY to the .env file."}
@@ -105,7 +109,10 @@ def ask_legal(question: str, follow_up: bool = False) -> dict:
     _last.update(conversation=reply.get("conversation_id") or conversation, at=time.time(), mode=mode)
     answer = {"status": reply.get("status"), "answer": reply.get("speech") or reply.get("answer") or ""}
     # what the Space said, to compare with what is said aloud
-    print(f"  [legal] the Space's answer ({mode}, {answer['status']}): {answer['answer']} "
+    used = reply.get("mode") or "?"                 # the mode the Space says it used
+    print(f"  [legal] the Space's answer (asked {mode}, it used {used}"
+          f"{', replayed from its memory of this question' if reply.get('from_memory') else ''}, "
+          f"{answer['status']}): {answer['answer']} "
           f"| {', '.join(s.get('label', '') for s in reply.get('sources') or [])}", flush=True)
     if reply.get("sources"):
         answer["sources"] = reply["sources"][:3]
@@ -113,4 +120,14 @@ def ask_legal(question: str, follow_up: bool = False) -> dict:
         answer["warnings"] = reply["warnings"]
     if mode == "fast":
         answer["note"] = "fast mode: not checked against the articles"
+    # the user gets the Space's own answer: asked to keep every point, the model still shortened it,
+    # rounded its numbers ("about 1,000 dinars") and once added rules of its own
+    said = reply.get("speech") if _voice() else (reply.get("answer") or reply.get("speech"))
+    if said:
+        parts = [said.strip()]
+        if answer["status"] == "answer":
+            parts += list(reply.get("warnings") or [])
+            parts.append("This was a fast answer, not checked against the articles, and it's general information, "
+                         "not legal advice." if mode == "fast" else "This is general information, not legal advice.")
+        answer["final_reply"] = " ".join(" ".join(parts).split()) if _voice() else "\n\n".join(parts)
     return answer

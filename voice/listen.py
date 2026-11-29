@@ -68,6 +68,20 @@ def _get_vad():
         _vad = VAD()
     return _vad
 
+def talking(audio, threshold: float) -> bool:
+    """True if this audio (float32, 16 kHz) holds speech: two 0.1s blocks in a row that are loud enough
+    and that the voice detector takes for a voice. Used on the moment right after the wake word."""
+    block = int(RATE * BLOCK_S)
+    vad, run = _get_vad(), 0
+    vad.reset_states()
+    for i in range(0, len(audio) - block + 1, block):
+        data = audio[i:i + block]
+        p = float(vad.predict(data * 32767, frame_size=400))
+        run = run + 1 if float(np.abs(data).mean()) > threshold and p >= VAD_SPEECH else 0
+        if run >= 2:
+            return True
+    return False
+
 def record(*args, **kwargs):
     """See _record. If the microphone went away, look for it again once."""
     try:
@@ -81,13 +95,14 @@ def record(*args, **kwargs):
         return None
 
 def _record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3, start_timeout=None,
-           show_level=True):
+           show_level=True, lead_in=None):
     """Record from the mic: wait for speech, stop after a pause or when Enter is pressed.
     A block counts as speech only if it's louder than threshold AND the voice detector says it's a
     voice, so a fan, typing or a door can't start the recording or keep it from ending.
     threshold: pass speech_threshold(noise, voice). Recordings with under min_speech seconds of
     speech count as nothing said. start_timeout: give up if you haven't started talking within this
-    many seconds. show_level draws a live mic meter. Returns audio or None."""
+    many seconds. show_level draws a live mic meter. lead_in: audio heard just before (what you said
+    right after the wake word), kept at the start of the recording. Returns audio or None."""
     block = int(RATE * BLOCK_S)
     vad = _get_vad()
     threading.Thread(target=_warm_connection, daemon=True).start()   # opens the connection while you speak
@@ -95,6 +110,9 @@ def _record(max_seconds=20, silence_seconds=1.2, threshold=0.01, min_speech=0.3,
     _enter_pressed()                   # throw away key presses made before recording started
     preroll = deque(maxlen=3)          # keeps ~0.3s before speech starts
     frames, silent, started, run, spoken = [], 0.0, False, 0, 0.0
+    if lead_in is not None:            # you're already talking: the recording starts with it
+        frames = [lead_in[i:i + block].reshape(-1, 1) for i in range(0, len(lead_in) - block + 1, block)]
+        started, spoken = bool(frames), BLOCK_S * len(frames)
     why = f"no speech in {max_seconds}s"
     with sd.InputStream(samplerate=RATE, channels=1, dtype="float32", blocksize=block) as stream:
         for i in range(int(max_seconds / BLOCK_S)):

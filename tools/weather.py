@@ -9,7 +9,7 @@ def get_weather(city: str = "Sousse") -> dict:
     p = g["results"][0]
     w = requests.get("https://api.open-meteo.com/v1/forecast", params={
         "latitude": p["latitude"], "longitude": p["longitude"],
-        "current": "temperature_2m,wind_speed_10m,weather_code",
+        "current": "temperature_2m,wind_speed_10m,weather_code,is_day",
         "daily": "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
         "timezone": "auto", "forecast_days": 3}, timeout=10).json()
     daily = w["daily"]

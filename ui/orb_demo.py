@@ -1,7 +1,8 @@
 """Tune the orb without starting the assistant:
     python ui/orb_demo.py
-It plays the orb through listening, thinking, speaking and idle in a loop, and restarts it
-every time you save ui/orb_overlay.py, so a change to SIZE, RADIUS, WOBBLE, SATURATION or the
+It plays the orb through thinking, speaking and listening in a loop, with a sample of each card
+(weather, email, calendar, stocks, timer, legal), and restarts it every time you save
+ui/orb_overlay.py, so a change to SIZE, RADIUS, WOBBLE, SATURATION, the CARD_ settings or the
 drawing code shows up within a second. Ctrl+C to quit."""
 import subprocess
 import sys

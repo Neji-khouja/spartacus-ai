@@ -161,14 +161,17 @@ def _run_tool(fn, raw_args):
     return fn(**args)
 
 
-def _call_tool(by_name: dict, name: str, raw_arguments: str) -> str:
+def _call_tool(by_name: dict, name: str, raw_arguments: str, state: dict) -> str:
     fn = by_name.get(name)
     if fn is None:
         return json.dumps({"error": f"Unknown tool: {name}"})
     print(f"  ... {name}({(raw_arguments or '')[:120]})", flush=True)
     try:
         args = json.loads(raw_arguments or "{}")
-        return json.dumps({"result": _run_tool(fn, args)}, default=str)
+        result = _run_tool(fn, args)
+        if isinstance(result, dict) and result.get("final_reply"):
+            state["final"] = result["final_reply"]          # the tool's own answer, sent as it is
+        return json.dumps({"result": result}, default=str)
     except Exception as e:
         print(f"  !!! {name} failed: {type(e).__name__}: {str(e)[:150]}", flush=True)
         return json.dumps({"error": str(e)[:300]}, default=str)
@@ -241,7 +244,9 @@ def _ask_groq(text: str, history: list, tools: list, state: dict) -> str:
         for call in m.tool_calls:
             state["tools_ran"] = True
             messages.append({"role": "tool", "tool_call_id": call.id,
-                             "content": _call_tool(by_name, call.function.name, call.function.arguments)})
+                             "content": _call_tool(by_name, call.function.name, call.function.arguments, state)})
+        if state.get("final"):          # a legal answer: the Space's own words, not the model's
+            return state["final"]
     return ""
 
 

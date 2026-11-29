@@ -8,3 +8,6 @@ logs/
 rates_cache.json
 spartacus.bat
 .cloudvenv
+# personal data: kept on this PC, never in git
+spartacus.db
+briefings/

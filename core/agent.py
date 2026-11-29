@@ -36,6 +36,7 @@ from tools.gmail import unread_summary, search_mail
 from tools.mailout import (active_task, find_file,draft_email, update_draft, show_draft, delete_draft, send_draft,
                            get_send_status)
 from core import tool_groups
+from ui import cards
 from core.tool_groups import enable_tools
 from tools.contacts import find_contact, list_contacts, add_contact, add_sender_to_contacts
 from core.google import connect_google
@@ -173,7 +174,9 @@ def show_tool(fn):
         )
         _status("tool", fn.__name__)
         try:
-            return fn(*args, **kwargs)
+            result = fn(*args, **kwargs)
+            cards.show(fn.__name__, kwargs, result)        # the orb shows it while the answer is spoken
+            return result
         except Exception as e:
             # one line, not a traceback: a dropped connection would otherwise fill the screen
             print(f"  !!! {fn.__name__} failed: {type(e).__name__}: {str(e)[:150]}", flush=True)
@@ -310,6 +313,7 @@ class Chat:
         self.retry_gemini_at = 0.0
         self.retry_groq_at = 0.0
         self.last_model = MODEL
+        self.final = None             # a tool's own reply (final_reply): given as it is, the model adds nothing
         self.gemini = self._new_gemini_chat()
 
     def add_tools(self, tools: list):
@@ -332,6 +336,7 @@ class Chat:
         # dropped, so a long conversation doesn't resend everything it has done so far
         self.history = self.history[-HISTORY_TURNS:] if HISTORY_TURNS > 0 else []
         self.gemini = self._new_gemini_chat()
+        self.final = None
 
     def _system(self) -> str:
         """The system prompt, plus the task in progress. That's kept in code, not in the history,
@@ -381,6 +386,8 @@ class Chat:
 
         try:
             result = _run_tool(fn, raw_args or {})
+            if isinstance(result, dict) and result.get("final_reply"):
+                self.final = result["final_reply"]
             return {
                 "name": name,
                 "response": {"result": result},
@@ -499,6 +506,8 @@ class Chat:
 
             executed_any_tool = self._last_gemini_tool_executed = True
             results = self._execute_tool_batch(calls)
+            if self.final:
+                return self.final, executed_any_tool
 
             response_parts = self._gemini_function_response_parts(results)
 
@@ -723,6 +732,11 @@ class Chat:
                     executed_any_tool = True
                     self._last_gemini_tool_executed = True
                     results = self._execute_tool_batch(function_calls)
+                    if self.final:
+                        self._gemini_worked()
+                        self.history.append((text, self.final))
+                        yield self.final
+                        return
                     response_parts = self._gemini_function_response_parts(results)
 
                     if round_number >= MAX_TOOL_ROUNDS - 1:
@@ -798,7 +812,9 @@ class Chat:
                 for c in m.tool_calls]})
             # Execute the batch and append all results together.
             tool_results = self._execute_groq_tool_batch(m.tool_calls)
-            messages.extend(tool_results)             
+            if self.final:
+                return self.final
+            messages.extend(tool_results)
 def make_chat(voice: bool = False, briefing_tool: bool = True) -> Chat:
     """briefing_tool=False is for the chat that writes the briefing, so it can't call itself."""
     models = [m.split("/")[-1] for m in ((FALLBACK_MODEL, MODEL) if GROQ_FIRST else (MODEL, FALLBACK_MODEL))]

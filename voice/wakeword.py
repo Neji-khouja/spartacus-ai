@@ -25,6 +25,8 @@ TARGET_VOICE = 0.05      # level the auto gain boosts a quiet voice towards
 MAX_GAIN = 4.0           # more than this mostly amplifies the mic's own hiss
 _model = None
 _gain = 1.0              # the boost your voice needed the last time you said the wake word
+AFTER_WAKE_BLOCKS = 6    # 80ms blocks kept after the wake word (~0.5s), to hear if you went straight on
+after_wake = np.zeros(0, dtype=np.float32)
 
 def _get_model():
     global _model
@@ -61,8 +63,9 @@ def _listen(threshold: float, show_scores: bool) -> tuple[float, float]:
     voice detector stops noise like a fan or music from triggering it.
     show_scores prints the best score of each near-miss, to help tune threshold.
     Returns (noise, voice): the room's background level and how loud you said the wake word, in
-    record()'s units, so speech_threshold(noise, voice) can sit between them."""
-    global _gain
+    record()'s units, so speech_threshold(noise, voice) can sit between them. after_wake then holds the
+    half second that followed the wake word."""
+    global _gain, after_wake
     model = _get_model()
     peak = 0.0                          # best score of the current near-miss
     levels = deque(maxlen=50)           # last ~4s of mic levels (80ms blocks), for the noise floor
@@ -95,6 +98,9 @@ def _listen(threshold: float, show_scores: bool) -> tuple[float, float]:
                 # the wake word is the last ~1s: its loud blocks tell us how loud your voice is
                 voice = float(np.percentile(list(levels)[-12:], 75))
                 _gain = gain
+                # what comes right after it: "hey spartacus, what's the weather" said in one go
+                after_wake =np.concatenate([stream.read(1280)[0] for _ in range(AFTER_WAKE_BLOCKS)])
+                after_wake = after_wake.astype(np.float32).flatten() / 32768
                 return noise, voice
             if score > 0.1:
                 peak = max(peak, score)

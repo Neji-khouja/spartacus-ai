@@ -41,6 +41,8 @@ def clean(text: str) -> str:
     text = re.sub(r"\s*(?:°|º|\bdegrees?\b)\s*C(?:elsius)?\b|\s*℃|(?<=\d)C\b", " degrees", text)
     text = re.sub(r"\s*(?:°|º)\s*F\b", " degrees Fahrenheit", text)
     text = re.sub(r"(?<=\d)\s*°", " degrees", text)
+    text = re.sub(r"(?:https?://|www\.)\S+?(?=[.,;:!?'\")\]”’]*(?:\s|$))", "a link", text)
+    text = re.sub(r"[\U0001F000-\U0001FAFF☀-➿️‍]", "", text)     # emoji: not spoken
     return re.sub(r"[*_#`>]", "", text).strip()
 
 def _trim(audio):
